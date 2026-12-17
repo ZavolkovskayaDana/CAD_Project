@@ -1,5 +1,5 @@
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPainter, QPen, QColor
+from PySide6.QtCore import Qt, Signal, QPointF
+from PySide6.QtGui import QPainter, QPen, QColor,  QPainterPath
 from PySide6.QtWidgets import QWidget, QMenu
 
 from geometry.point import Point
@@ -27,9 +27,26 @@ class DrawingArea(QWidget):
 
     # Запрос на сброс вида.
     reset_view_requested = Signal()
+    
+    # Сигнал отправляется при изменении выделения отрезков.
+    selection_changed = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, style_manager=None):
         super().__init__(parent)
+        
+        # Единый менеджер стилей линий.
+        self.style_manager = style_manager
+        if self.style_manager is None:
+            raise ValueError(
+                "DrawingArea не получила менеджер стилей линий"
+            )
+            
+        self.style_manager.subscribe(
+            self.on_styles_changed
+        )
+                    
+        # Текущий стиль для новых отрезков.
+        self.current_style_id = "continuous_main"
 
         # Цвет фона рабочей области.
         self.background_color = "#F5F7FA"
@@ -68,6 +85,9 @@ class DrawingArea(QWidget):
 
         # Список созданных отрезков.
         self.segments = []
+        
+        # Список выделенных отрезков.
+        self.selected_segments = []
 
         # Название активного инструмента.
         self.current_tool = None
@@ -94,7 +114,18 @@ class DrawingArea(QWidget):
         # Получаем события движения мыши, даже без нажатия кнопки.
         self.setMouseTracking(True)
         
+    def set_current_line_style(self, style_id):
+        """Устанавливает стиль для создаваемых отрезков."""
 
+        if self.style_manager.get_style(style_id) is None:
+            raise ValueError(f"Стиль '{style_id}' не найден.")
+
+        self.current_style_id = style_id
+        
+    def on_styles_changed(self):
+        """Обновляет отображение после изменения палитры стилей."""
+        self.update()
+        
     def set_tool(self, tool_name):
         """Устанавливает активный инструмент."""
 
@@ -400,31 +431,270 @@ class DrawingArea(QWidget):
         return Point(world_x, world_y)
 
 
+    
+   
     def draw_segments(self, painter):
-        """Отображает все созданные отрезки."""
-        
+        """Отображает все созданные отрезки с учётом их стилей."""
+
         print("Вызван draw_segments(), количество:", len(self.segments))
 
-        pen = QPen(
-            QColor(self.segment_color),
-            2,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap
-        )
-
-        painter.setPen(pen)
-
         for segment in self.segments:
+
+            # Получаем стиль текущего отрезка по его идентификатору.
+            style = self.style_manager.get_style(segment.style_id)
+
+            # Если стиль не найден, используем основной стандартный стиль.
+            if style is None:
+                style = self.style_manager.get_style("continuous_main")
+
+            if style is None:
+                continue
+
             # Переводим обе точки в экранные координаты.
             x1, y1 = self.world_to_screen(segment.start)
             x2, y2 = self.world_to_screen(segment.end)
 
-            painter.drawLine(
-                round(x1),
-                round(y1),
-                round(x2),
-                round(y2)
+            # Проверяем, выделен ли текущий отрезок.
+            is_selected = segment in self.selected_segments
+
+            # Если отрезок выделен, сначала рисуем синюю подсветку.
+            if is_selected:
+                selection_pen = QPen(QColor("#3984E8"))
+                selection_pen.setWidthF(5.0)
+                selection_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+
+                painter.setPen(selection_pen)
+                painter.drawLine(
+                    round(x1),
+                    round(y1),
+                    round(x2),
+                    round(y2)
+                )
+
+            # Создаём перо с параметрами настоящего стиля.
+            pen = self.create_style_pen(style, painter)
+            painter.setPen(pen)
+
+            # Волнистая линия.
+            if style.render_mode == "wavy":
+                self.draw_wavy_segment(
+                    painter,
+                    x1, y1,
+                    x2, y2
+                )
+
+            elif style.render_mode == "break":
+                self.draw_break_segment(
+                    painter,
+                    x1, y1,
+                    x2, y2
+                )
+
+            # Остальные типы линий.
+            else:
+                painter.drawLine(
+                    round(x1),
+                    round(y1),
+                    round(x2),
+                    round(y2)
+                )
+
+        
+    def draw_break_segment(self, painter, x1, y1, x2, y2):
+        """Отображает сплошную тонкую линию с изломами."""
+
+        # Определяем длину исходного отрезка.
+        dx = x2 - x1
+        dy = y2 - y1
+        length = math.hypot(dx, dy)
+
+        if length == 0:
+            return
+
+        # Определяем направление отрезка.
+        direction_x = dx / length
+        direction_y = dy / length
+
+        # Определяем перпендикулярное направление.
+        normal_x = -direction_y
+        normal_y = direction_x
+
+        # Переводим параметры из миллиметров в пиксели.
+        dpi = painter.device().logicalDpiX()
+
+        amplitude = 1.0 * dpi / 25.4
+        period = 12.0 * dpi / 25.4
+
+        # Определяем количество повторяющихся изломов.
+        break_count = max(1, round(length / period))
+
+        # Создаём путь линии.
+        path = QPainterPath()
+        path.moveTo(x1, y1)
+
+        # Чередуем смещение вверх и вниз.
+        for i in range(1, break_count * 2):
+
+            t = i / (break_count * 2)
+
+            distance = t * length
+
+            if i % 2 == 1:
+                offset = amplitude
+            else:
+                offset = -amplitude
+
+            x = (
+                x1
+                + direction_x * distance
+                + normal_x * offset
             )
+
+            y = (
+                y1
+                + direction_y * distance
+                + normal_y * offset
+            )
+
+            path.lineTo(x, y)
+
+        # Завершаем линию в конечной точке отрезка.
+        path.lineTo(x2, y2)
+
+        # Рисуем только контур, без заливки.
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.restore()
+            
+    def draw_wavy_segment(self, painter, x1, y1, x2, y2):
+        """Отображает сплошную волнистую линию."""
+
+        # Определяем длину исходного отрезка в экранных координатах.
+        dx = x2 - x1
+        dy = y2 - y1
+        length = math.hypot(dx, dy)
+
+        if length == 0:
+            return
+
+        # Определяем единичный вектор направления отрезка.
+        direction_x = dx / length
+        direction_y = dy / length
+
+        # Определяем перпендикулярное направление.
+        normal_x = -direction_y
+        normal_y = direction_x
+
+        # Переводим параметры волны из миллиметров в пиксели.
+        dpi = painter.device().logicalDpiX()
+
+        amplitude = 0.8 * dpi / 25.4
+        wavelength = 6.0 * dpi / 25.4
+
+        # Подбираем количество полных волн по длине отрезка.
+        wave_count = max(1, round(length / wavelength))
+
+        # Создаём путь волнистой линии.
+        path = QPainterPath()
+        path.moveTo(x1, y1)
+
+        # Чем больше точек на одну волну, тем плавнее линия.
+        points_per_wave = 24
+        total_points = wave_count * points_per_wave
+
+        for i in range(1, total_points + 1):
+
+            t = i / total_points
+
+            # Положение точки вдоль исходного отрезка.
+            distance = t * length
+
+            # Смещение относительно прямой по синусоиде.
+            offset = amplitude * math.sin(
+                2 * math.pi * wave_count * t
+            )
+
+            # Получаем координаты очередной точки волны.
+            x = (
+                x1
+                + direction_x * distance
+                + normal_x * offset
+            )
+
+            y = (
+                y1
+                + direction_y * distance
+                + normal_y * offset
+            )
+
+            path.lineTo(x, y)
+
+        # Отображаем полученную линию.
+        # Сохраняем текущие настройки художника.
+        painter.save()
+
+        # Запрещаем заливку области под волнистой линией.
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Отображаем только контур волнистой линии.
+        painter.drawPath(path)
+
+        # Восстанавливаем предыдущие настройки художника.
+        painter.restore()
+        
+    
+    def create_style_pen(self, style, painter):
+        """Создаёт QPen на основе параметров стиля линии."""
+
+        # Получаем DPI устройства, на котором выполняется отрисовка.
+        # Получаем DPI устройства, на котором выполняется отрисовка.
+        dpi = painter.device().logicalDpiX()
+        
+        # Переводим толщину линии из миллиметров в пиксели.
+        thickness_px = style.thickness * dpi / 25.4
+
+        pen = QPen(QColor(self.segment_color))
+
+        # Устанавливаем толщину линии.
+        pen.setWidthF(thickness_px)
+
+        # Толщина пера не должна зависеть от преобразований Painter.
+        pen.setCosmetic(True)
+
+        # Используем плоские окончания линий.
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+
+        # Сплошная линия.
+        if style.render_mode == "solid":
+            pen.setStyle(Qt.PenStyle.SolidLine)
+
+        # Штриховая, штрихпунктирная и штрихпунктирная
+        # с двумя точками.
+        elif style.render_mode in (
+            "dashed",
+            "dash_dot",
+            "dash_dot_dot"
+        ):
+            pattern = []
+
+            # Переводим длины штрихов и промежутков
+            # из миллиметров в единицы ширины пера.
+            for value in style.dash_pattern:
+                pattern.append(
+                    (value * dpi / 25.4) / thickness_px
+                )
+
+            pen.setStyle(Qt.PenStyle.CustomDashLine)
+            pen.setDashPattern(pattern)
+
+        # Волнистая линия и линия с изломами
+        # будут реализованы отдельной геометрической отрисовкой.
+        elif style.render_mode in ("wavy", "break"):
+            pen.setStyle(Qt.PenStyle.SolidLine)
+
+        return pen
+
 
     def draw_preview(self, painter):
         """Рисует предварительный отрезок до второго щелчка."""
@@ -463,6 +733,7 @@ class DrawingArea(QWidget):
             round(y2)
         )
 
+    
     def mousePressEvent(self, event):
         """Обрабатывает щелчки мыши."""
 
@@ -490,7 +761,6 @@ class DrawingArea(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
-        
 
         # -----------------------------------------------
         # Инструмент «Отрезок».
@@ -509,7 +779,8 @@ class DrawingArea(QWidget):
                 # Второй щелчок задаёт конечную точку.
                 segment = Segment(
                     self.start_point,
-                    point
+                    point,
+                    style_id=self.current_style_id
                 )
 
                 self.add_segment(segment)
@@ -540,7 +811,22 @@ class DrawingArea(QWidget):
             event.accept()
             return
 
-        super().mousePressEvent(event)
+        # -----------------------------------------------
+        # Выделение отрезков.
+        # Работает автоматически при щелчке мышью.
+        # -----------------------------------------------
+        add_to_selection = bool(
+            event.modifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        )
+
+        self.select_segment_at(
+            event.position().x(),
+            event.position().y(),
+            add_to_selection
+        )
+
+        event.accept()
 
     def mouseMoveEvent(self, event):
         """Обрабатывает движение мыши и перемещение рабочей области."""
@@ -678,12 +964,80 @@ class DrawingArea(QWidget):
             and nearest_distance <= tolerance
         ):
             self.segments.remove(nearest_segment)
+            # Если удалённый отрезок был выделен,
+            # убираем его из списка выделенных.
+            if nearest_segment in self.selected_segments:
+                self.selected_segments.remove(nearest_segment)
+
+                self.selection_changed.emit(
+                    list(self.selected_segments)
+                )
             self.update()
             return True
 
         return False
 
+    def select_segment_at(self, mouse_x, mouse_y, add_to_selection=False):
+        """Выделяет отрезок, на который нажал пользователь."""
 
+        # Переводим координаты курсора обратно в систему
+        # координат до поворота вида.
+        mouse_x, mouse_y = self.rotate_screen_point(
+            mouse_x,
+            mouse_y,
+            -self.view_rotation
+        )
+
+        # Допустимое расстояние от курсора до отрезка.
+        tolerance = 8
+
+        nearest_segment = None
+        nearest_distance = float("inf")
+
+        # Ищем ближайший отрезок.
+        for segment in self.segments:
+            x1, y1 = self.world_to_screen(segment.start)
+            x2, y2 = self.world_to_screen(segment.end)
+
+            distance = self.point_to_segment_distance(
+                mouse_x,
+                mouse_y,
+                x1,
+                y1,
+                x2,
+                y2
+            )
+
+            if distance < nearest_distance:
+                nearest_distance = distance
+                nearest_segment = segment
+
+        # Если курсор не попал ни в один отрезок.
+        if nearest_segment is None or nearest_distance > tolerance:
+            if not add_to_selection and self.selected_segments:
+                self.selected_segments.clear()
+                self.selection_changed.emit([])
+
+            self.update()
+            return
+
+        # Shift + щелчок: добавляем или убираем отрезок.
+        if add_to_selection:
+            if nearest_segment in self.selected_segments:
+                self.selected_segments.remove(nearest_segment)
+            else:
+                self.selected_segments.append(nearest_segment)
+
+        # Обычный щелчок: оставляем выделенным только один отрезок.
+        else:
+            self.selected_segments = [nearest_segment]
+
+        self.selection_changed.emit(
+            list(self.selected_segments)
+        )
+
+        self.update()
+    
     @staticmethod
     def point_to_segment_distance(
         px, py, x1, y1, x2, y2

@@ -1,7 +1,7 @@
 
 import math
 
-from PySide6.QtGui import QColor, QShortcut, QKeySequence, QGuiApplication
+from PySide6.QtGui import QColor, QShortcut, QKeySequence, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -30,7 +30,8 @@ from geometry.segment import Segment
 from geometry.coordinates import polar_to_cartesian
 from PySide6.QtCore import Qt, Signal
 from ui.navigation_panel import NavigationPanel
-
+from styles.line_styles import LineStyleManager
+from ui.line_style_dialog import LineStyleDialog, LineStylePreview
 
 class MainWindow(QMainWindow):
     """Главное окно приложения САПР."""
@@ -39,7 +40,12 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         self.controller = Controller()
+        # Единый менеджер стилей линий для всего приложения.
+        self.line_style_manager = LineStyleManager()
 
+        # Текущий стиль для создания новых отрезков.
+        self.current_style_id = "continuous_main"
+        
         # Последний отрезок, параметры которого отображаются.
         self.current_segment = None
 
@@ -79,10 +85,24 @@ class MainWindow(QMainWindow):
 
         # Панель навигации.
         self.navigation_panel = NavigationPanel()
+        # Заполняем список стилей на панели инструментов.
+        self.navigation_panel.set_line_styles(
+            self.line_style_manager.get_all_styles(),
+            self.current_style_id
+        )
         right_layout.addWidget(self.navigation_panel)
 
         # Рабочая область.
-        self.drawing_area = DrawingArea()
+        #self.drawing_area = DrawingArea()
+        self.drawing_area = DrawingArea(
+            style_manager=self.line_style_manager
+        )
+        # Получаем уведомления об изменении выделения.
+        self.drawing_area.selection_changed.connect(
+            self.update_properties_panel
+        )
+        assert self.drawing_area.style_manager is self.line_style_manager
+        print("Менеджер стилей успешно передан в DrawingArea")
         right_layout.addWidget(self.drawing_area, 1)
         
         # Обновление мировых координат курсора.
@@ -109,6 +129,10 @@ class MainWindow(QMainWindow):
         # Подключаем команды панели навигации.
         self.navigation_panel.hand_clicked.connect(
             self.activate_hand_tool
+        )
+        # Изменение текущего стиля через основную панель инструментов.
+        self.navigation_panel.line_style_changed.connect(
+            self.change_current_style_from_toolbar
         )
         self.navigation_panel.zoom_in_clicked.connect(
             self.zoom_in
@@ -195,7 +219,7 @@ class MainWindow(QMainWindow):
             self.set_edit_mode
         )
         
-                
+        
         #Кнопка View
         view_button = QToolButton()
         view_button.setText("View")
@@ -205,6 +229,7 @@ class MainWindow(QMainWindow):
         )
 
         view_menu = QMenu(view_button)
+        
         
         hand_action = view_menu.addAction("Hand")
         hand_action.triggered.connect(self.activate_hand_tool)
@@ -236,17 +261,162 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
 
         view_button.setMenu(view_menu)
+        
+        # Меню управления стилями линий.
+        styles_button = QToolButton()
+        styles_button.setText("Line Styles")
+
+        styles_button.clicked.connect(
+            self.open_line_style_dialog
+        )
+
 
         layout.addWidget(file_button)
         layout.addWidget(self.edit_button)
         layout.addWidget(view_button)
+        layout.addWidget(styles_button)
         layout.addStretch()
 
         return top_bar
     
     
+    def open_line_style_dialog(self):
+        """Открывает окно управления стилями линий."""
 
+        dialog = LineStyleDialog(
+            self.line_style_manager,
+            self,
+            get_segments=lambda: self.drawing_area.segments
+        )
+
+        dialog.exec()
+
+        # Обновляем список стилей после закрытия окна.
+        self.refresh_line_style_combo()
+        self.refresh_properties_style_combo()
+        
+    def refresh_line_style_combo(self):
+        """Обновляет список доступных стилей в построении."""
+
+        current_style_id = self.current_style_id
+
+        self.line_style_combo.blockSignals(True)
+        
+        self.line_style_combo.clear()
+
+        for style in self.line_style_manager.get_all_styles():
+            self.line_style_combo.addItem(
+                style.name,
+                style.id
+            )
+
+        index = self.line_style_combo.findData(current_style_id)
+
+        if index < 0:
+            index = self.line_style_combo.findData("continuous_main")
+
+        self.line_style_combo.setCurrentIndex(index)
+
+        self.line_style_combo.blockSignals(False)
+        self.navigation_panel.set_line_styles(
+            self.line_style_manager.get_all_styles(),
+            self.current_style_id
+        )
+            
     
+    def update_properties_panel(self, selected_segments):
+        """Обновляет панель свойств выделенных объектов."""
+
+        # Если ничего не выделено, скрываем панель.
+        if not selected_segments:
+            self.properties_panel.hide()
+            return
+
+        self.properties_panel.show()
+
+        # Отображаем количество выделенных объектов.
+        self.selected_objects_info.setText(
+            str(len(selected_segments))
+        )
+
+        # Запоминаем стиль первого выделенного объекта.
+        first_style_id = selected_segments[0].style_id
+
+        # Проверяем, одинаковый ли стиль у всех объектов.
+        same_style = all(
+            segment.style_id == first_style_id
+            for segment in selected_segments
+        )
+
+        # Заполняем список доступных стилей.
+        self.selected_style_combo.blockSignals(True)
+        self.selected_style_combo.clear()
+
+        if not same_style:
+            self.selected_style_combo.addItem("Разные", None)
+
+        for style in self.line_style_manager.get_all_styles():
+
+            # Создаём визуальное превью стиля.
+            preview = LineStylePreview(style)
+            preview.resize(90, 24)
+            preview.ensurePolished()
+
+            icon = QIcon(preview.grab())
+
+            self.selected_style_combo.addItem(
+                icon,
+                style.name,
+                style.id
+            )
+
+        # Устанавливаем текущий стиль выделенных объектов.
+        if same_style:
+            index = self.selected_style_combo.findData(
+                first_style_id
+            )
+        else:
+            index = 0
+
+        self.selected_style_combo.setCurrentIndex(index)
+
+        self.selected_style_combo.blockSignals(False)
+
+
+    def apply_style_to_selection(self, index):
+        """Назначает выбранный стиль всем выделенным отрезкам."""
+
+        style_id = self.selected_style_combo.itemData(index)
+
+        # Элемент «Разные» не является стилем.
+        if style_id is None:
+            return
+
+        # Получаем выделенные отрезки.
+        selected_segments = self.drawing_area.selected_segments
+
+        if not selected_segments:
+            return
+
+        # Назначаем новый стиль каждому выделенному отрезку.
+        for segment in selected_segments:
+            segment.style_id = style_id
+
+        # Перерисовываем рабочую область.
+        self.drawing_area.update()
+
+        # Обновляем информацию в панели свойств.
+        self.update_properties_panel(selected_segments)
+
+
+    def refresh_properties_style_combo(self):
+        """Обновляет список стилей в панели свойств."""
+
+        if self.drawing_area.selected_segments:
+            self.update_properties_panel(
+                self.drawing_area.selected_segments
+            )
+
     def create_side_panel(self):
         """Создаёт левую панель с вкладками и информацией об отрезке."""
 
@@ -302,6 +472,37 @@ class MainWindow(QMainWindow):
         form.addRow(self.y2_label, self.y2_input)
 
         build_layout.addLayout(form)
+        
+        # -------------------------------------------------
+        # Выбор текущего стиля линии.
+        # -------------------------------------------------
+
+        self.line_style_combo = QComboBox()
+
+        # Заполняем список стилями из централизованного менеджера.
+        for style in self.line_style_manager.get_all_styles():
+            self.line_style_combo.addItem(
+                style.name,
+                style.id
+            )
+
+        # Устанавливаем стиль по умолчанию.
+        current_index = self.line_style_combo.findData(
+            self.current_style_id
+        )
+
+        if current_index >= 0:
+            self.line_style_combo.setCurrentIndex(current_index)
+
+        form.addRow(
+            "Стиль линии:",
+            self.line_style_combo
+        )
+
+        # Обрабатываем изменение выбранного стиля.
+        self.line_style_combo.currentIndexChanged.connect(
+            self.change_current_line_style
+        )
 
         self.build_button = QPushButton("Построить отрезок")
 
@@ -402,6 +603,39 @@ class MainWindow(QMainWindow):
 
         # Вкладки занимают свободное пространство.
         side_layout.addWidget(tabs, 1)
+        
+                # -------------------------------------------------
+        # Панель свойств выделенного объекта.
+        # -------------------------------------------------
+
+        self.properties_panel = QGroupBox("Свойства объекта")
+        properties_layout = QFormLayout(self.properties_panel)
+
+        # Информация о количестве выделенных объектов.
+        self.selected_objects_info = QLabel("Выделено объектов: 0")
+
+        properties_layout.addRow(
+            "Объекты:",
+            self.selected_objects_info
+        )
+
+        # Выпадающий список стилей линий.
+        self.selected_style_combo = QComboBox()
+
+        properties_layout.addRow(
+            "Стиль линии:",
+            self.selected_style_combo
+        )
+
+        # Изменение стиля выделенных объектов.
+        self.selected_style_combo.currentIndexChanged.connect(
+            self.apply_style_to_selection
+        )
+
+        # Панель скрыта, пока объекты не выделены.
+        self.properties_panel.hide()
+
+        side_layout.addWidget(self.properties_panel)
 
         # -------------------------------------------------
         # Нижняя информационная панель.
@@ -615,6 +849,7 @@ class MainWindow(QMainWindow):
                 point2,
                 input_angle=input_angle,
                 input_angle_degrees=input_angle_degrees,
+                style_id=self.current_style_id
             )
 
             # Добавляем отрезок на рабочую область.
@@ -629,6 +864,54 @@ class MainWindow(QMainWindow):
                 "Ошибка ввода",
                 f"Проверьте введённые координаты.\n{error}",
             )
+    
+    def change_current_line_style(self, index):
+        """Изменяет текущий стиль для новых отрезков."""
+
+        style_id = self.line_style_combo.itemData(index)
+
+        if style_id is None:
+            return
+
+        self.current_style_id = style_id
+
+        # Передаём выбранный стиль в рабочую область.
+        self.drawing_area.set_current_line_style(style_id)
+
+        # Синхронизируем список на основной панели инструментов.
+        self.navigation_panel.line_style_combo.blockSignals(True)
+
+        toolbar_index = self.navigation_panel.line_style_combo.findData(
+            style_id
+        )
+
+        if toolbar_index >= 0:
+            self.navigation_panel.line_style_combo.setCurrentIndex(
+                toolbar_index
+            )
+
+        self.navigation_panel.line_style_combo.blockSignals(False)
+        
+    def change_current_style_from_toolbar(self, style_id):
+        """Изменяет текущий стиль через основную панель инструментов."""
+
+        if style_id is None:
+            return
+
+        self.current_style_id = style_id
+
+        # Передаём выбранный стиль в рабочую область.
+        self.drawing_area.set_current_line_style(style_id)
+
+        # Синхронизируем список во вкладке «Построение».
+        self.line_style_combo.blockSignals(True)
+
+        index = self.line_style_combo.findData(style_id)
+
+        if index >= 0:
+            self.line_style_combo.setCurrentIndex(index)
+
+        self.line_style_combo.blockSignals(False)
 
     def update_segment_info(self, segment):
         """Отображает координаты, длину и угол отрезка."""
