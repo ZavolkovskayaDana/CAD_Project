@@ -84,8 +84,8 @@ class NavigationPanel(QWidget):
 
         layout.addWidget(self.line_style_combo)
         
-                # Кнопки быстрого доступа к популярным стилям.
-# Кнопки быстрого доступа к популярным стилям.
+        # Кнопки быстрого доступа к популярным стилям.
+        # Кнопки быстрого доступа к популярным стилям.
         self.style_buttons = {}
 
         layout.addSpacing(5)

@@ -4,6 +4,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QToolButton,
     QButtonGroup,
+    QMenu,
+    QGraphicsSceneContextMenuEvent
 )
 
 
@@ -12,7 +14,28 @@ class ToolPanel(QFrame):
 
     # Сигнал передаёт название выбранного инструмента.
     tool_changed = Signal(str)
+    creation_method_changed = Signal(str, str)
+    # Способы создания геометрических примитивов.
+    CREATION_METHODS = {
+        "circle": {
+            "center_radius": "Центр и радиус",
+            "center_diameter": "Центр и диаметр",
+            "two_points": "Две точки",
+            "three_points": "Три точки на окружности",
+        },
 
+        "arc": {
+            "three_points": "Три точки",
+            "center_angles": "Центр, начальный и конечный углы",
+        },
+
+        "rectangle": {
+            "two_points": "Две противоположные точки",
+            "point_size": "Точка, ширина и высота",
+            "center_size": "Центр, ширина и высота",
+            "chamfer_rounding": "С фасками и скруглениями",
+        },
+    }
     def __init__(self, controller):
         super().__init__()
 
@@ -36,9 +59,35 @@ class ToolPanel(QFrame):
         self.buttons = {}
 
         # Создаём только необходимые инструменты.
+        # Создаём инструменты построения.
         self.create_tool_button(
             layout, "segment", "Отрезок"
         )
+        self.create_tool_button(
+            layout, "circle", "Окружность",
+            self.CREATION_METHODS.get("circle")
+        )
+
+        self.create_tool_button(
+            layout, "arc", "Дуга",
+            self.CREATION_METHODS.get("arc")
+        )
+
+        self.create_tool_button(
+            layout, "rectangle", "Прямоугольник",
+            self.CREATION_METHODS.get("rectangle")
+        )
+        self.create_tool_button(
+            layout, "ellipse", "Эллипс"
+        )
+        self.create_tool_button(
+            layout, "polygon", "Многоугольник"
+        )
+        self.create_tool_button(
+            layout, "spline", "Сплайн"
+        )
+
+        # Инструменты редактирования.
         self.create_tool_button(
             layout, "delete", "Удалить"
         )
@@ -49,49 +98,84 @@ class ToolPanel(QFrame):
         # Оставшееся место занимает пустое пространство.
         layout.addStretch()
 
-    def create_tool_button(self, layout, tool_name, title):
+    
+    def create_tool_button(
+        self,
+        layout,
+        tool_name,
+        title,
+        creation_methods=None
+    ):
         """Создаёт кнопку и подключает её к контроллеру."""
 
         button = QToolButton()
         button.setText(title)
-
-        # Кнопку можно оставить нажатой.
         button.setCheckable(True)
-
-        # Располагаем текст кнопки под значком.
         button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextUnderIcon
         )
 
-        # Добавляем кнопку в группу.
         self.button_group.addButton(button)
         self.buttons[tool_name] = button
 
-        # Сохраняем оформление кнопок.
-        button.setStyleSheet("""
-            QToolButton {
-                padding: 8px 2px;
-                border: 1px solid transparent;
-                border-radius: 5px;
-            }
+        button.setStyleSheet("""...""")
 
-            QToolButton:checked {
-                background-color: #D6E8FF;
-                border: 1px solid #4A90E2;
-            }
+        if creation_methods:
+            # Создаём меню способов построения.
+            menu = QMenu(button)
 
-            QToolButton:hover {
-                border: 1px solid #9BBCE5;
-            }
-        """)
+            for method_name, method_title in creation_methods.items():
+                action = menu.addAction(method_title)
 
-        # При нажатии передаём выбор контроллеру.
-        button.clicked.connect(
-            lambda checked=False, name=tool_name:
-                self.select_tool(name)
-        )
+                action.triggered.connect(
+                    lambda checked=False,
+                    name=tool_name,
+                    method=method_name:
+                        self.select_creation_method(name, method)
+                )
+
+            button.setMenu(menu)
+            button.setPopupMode(
+                QToolButton.ToolButtonPopupMode.MenuButtonPopup
+            )
+
+            # Основная часть кнопки выбирает инструмент.
+            button.clicked.connect(
+                lambda checked=False, name=tool_name:
+                    self.select_tool(name)
+            )
+
+        else:
+            button.clicked.connect(
+                lambda checked=False, name=tool_name:
+                    self.select_tool(name)
+            )
 
         layout.addWidget(button)
+
+
+    def select_creation_method(self, tool_name, method_name):
+        """Выбирает инструмент и способ построения."""
+
+        accepted = self.controller.set_tool(
+            tool_name,
+            creation_method=method_name
+        )
+
+        if not accepted:
+            self.set_current_tool(self.controller.current_tool)
+            return
+
+        self.set_current_tool(tool_name)
+
+        # Сначала активируем инструмент.
+        self.tool_changed.emit(tool_name)
+
+        # Затем передаём выбранный способ.
+        self.creation_method_changed.emit(
+            tool_name,
+            method_name
+        )
 
     def select_tool(self, tool_name):
         """Выбирает инструмент через контроллер."""

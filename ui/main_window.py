@@ -19,6 +19,11 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QColorDialog,
     QGroupBox,
+    QStackedWidget,
+    QDoubleSpinBox,
+    QCheckBox,
+    QScrollArea,
+    QSizePolicy,
 )
 
 from app.controller import Controller
@@ -26,6 +31,13 @@ from ui.tool_panel import ToolPanel
 from ui.drawarea import DrawingArea
 
 from geometry.point import Point
+from geometry.circle import Circle
+from geometry.arc import Arc
+from geometry.rectangle import Rectangle
+from geometry.ellipse import Ellipse
+from geometry.polygon import Polygon
+from geometry.spline import Spline
+
 from geometry.segment import Segment
 from geometry.coordinates import polar_to_cartesian
 from PySide6.QtCore import Qt, Signal
@@ -47,8 +59,9 @@ class MainWindow(QMainWindow):
         self.current_style_id = "continuous_main"
         
         # Последний отрезок, параметры которого отображаются.
-        self.current_segment = None
-
+        #self.current_segment = None
+        # Текущий примитив, параметры которого отображаются.
+        self.current_primitive = None
         self.setWindowTitle("CAD — САПР")
         self.resize(1200, 800)
 
@@ -68,9 +81,24 @@ class MainWindow(QMainWindow):
         main_layout.addLayout(content_layout)
 
         # Левая колонка с информацией и настройками.
+        # Вся колонка помещена в область прокрутки, чтобы
+        # элементы не сжимались при нехватке высоты окна.
         self.side_panel = self.create_side_panel()
-        self.side_panel.setFixedWidth(300)
-        content_layout.addWidget(self.side_panel)
+
+        self.side_scroll_area = QScrollArea()
+        self.side_scroll_area.setWidgetResizable(True)
+
+        self.side_scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.side_scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        self.side_scroll_area.setFixedWidth(380)
+        self.side_scroll_area.setWidget(self.side_panel)
+
+        content_layout.addWidget(self.side_scroll_area)
 
         # Панель инструментов редактирования.
         self.tool_panel = ToolPanel(self.controller)
@@ -97,9 +125,63 @@ class MainWindow(QMainWindow):
         self.drawing_area = DrawingArea(
             style_manager=self.line_style_manager
         )
+        
+        
+        # self.drawing_area.add_primitive(
+        #     Circle(
+        #         center=Point(0, 0),
+        #         radius=20
+        #     )
+        # )
+        
+        # self.drawing_area.add_primitive(
+        #     Arc(
+        #         center=Point(100, 0),
+        #         radius=50,
+        #         start_angle=0,
+        #         end_angle=math.pi / 2
+        #     )
+        # )
+        
+        # self.drawing_area.add_primitive(
+        #     Rectangle(
+        #         first_point=Point(200, 0),
+        #         second_point=Point(260, 40)
+        #     )
+        # )
+        # self.drawing_area.add_primitive(
+        #     Ellipse(
+        #         center=Point(80, 0),
+        #         axis_x_point=Point(100, 0),
+        #         axis_y_point=Point(80, 12)
+        #     )
+        # )
+        # self.drawing_area.add_primitive(
+        #     Polygon(
+        #         center=Point(120, 0),
+        #         radius=15,
+        #         sides=5
+        #     )
+        # )
+        
+        # self.drawing_area.add_primitive(
+        #     Spline(
+        #         control_points=[
+        #             Point(180, 0),
+        #             Point(190, 20),
+        #             Point(210, 10),
+        #             Point(220, 30)
+        #         ]
+        #     )
+        # )
+                        
+        
         # Получаем уведомления об изменении выделения.
         self.drawing_area.selection_changed.connect(
             self.update_properties_panel
+        )
+        self.drawing_area.selection_changed.connect(
+            self.update_selection_info
         )
         assert self.drawing_area.style_manager is self.line_style_manager
         print("Менеджер стилей успешно передан в DrawingArea")
@@ -166,6 +248,9 @@ class MainWindow(QMainWindow):
     # Связываем инструменты с рабочей областью.
         self.tool_panel.tool_changed.connect(
             self.activate_edit_tool
+        )
+        self.tool_panel.creation_method_changed.connect(
+            self.activate_creation_method
         )
 
         # Обновляем информацию при построении мышью.
@@ -329,6 +414,8 @@ class MainWindow(QMainWindow):
 
         # Если ничего не выделено, скрываем панель.
         if not selected_segments:
+            self.clear_geometry_properties()
+            self.geometry_properties_widget.hide()
             self.properties_panel.hide()
             return
 
@@ -381,10 +468,17 @@ class MainWindow(QMainWindow):
         self.selected_style_combo.setCurrentIndex(index)
 
         self.selected_style_combo.blockSignals(False)
+        # Геометрические параметры доступны только
+        # при выделении одного объекта.
+        if len(selected_segments) == 1:
+            self.create_geometry_properties(selected_segments[0])
+        else:
+            self.clear_geometry_properties()
+            self.geometry_properties_widget.hide()
 
 
     def apply_style_to_selection(self, index):
-        """Назначает выбранный стиль всем выделенным отрезкам."""
+        """Назначает выбранный стиль всем выделенным примитивам."""
 
         style_id = self.selected_style_combo.itemData(index)
 
@@ -392,29 +486,28 @@ class MainWindow(QMainWindow):
         if style_id is None:
             return
 
-        # Получаем выделенные отрезки.
-        selected_segments = self.drawing_area.selected_segments
+        # Получаем все выделенные геометрические примитивы.
+        selected_primitives = self.drawing_area.selected_primitives
 
-        if not selected_segments:
+        if not selected_primitives:
             return
 
-        # Назначаем новый стиль каждому выделенному отрезку.
-        for segment in selected_segments:
-            segment.style_id = style_id
+        # Назначаем новый стиль каждому выделенному примитиву.
+        for primitive in selected_primitives:
+            primitive.style_id = style_id
 
         # Перерисовываем рабочую область.
         self.drawing_area.update()
 
         # Обновляем информацию в панели свойств.
-        self.update_properties_panel(selected_segments)
-
+        self.update_properties_panel(selected_primitives)
 
     def refresh_properties_style_combo(self):
         """Обновляет список стилей в панели свойств."""
 
-        if self.drawing_area.selected_segments:
+        if self.drawing_area.selected_primitives:
             self.update_properties_panel(
-                self.drawing_area.selected_segments
+                self.drawing_area.selected_primitives
             )
 
     def create_side_panel(self):
@@ -442,37 +535,161 @@ class MainWindow(QMainWindow):
         build_tab = QWidget()
         build_layout = QVBoxLayout(build_tab)
 
-        form = QFormLayout()
+        # Область точного ввода. Каждая форма хранится на отдельной
+        # странице; поля не удаляются и не создаются повторно.
+        self.creation_form_widget = QStackedWidget()
+        build_layout.addWidget(self.creation_form_widget)
 
-        # Начальная точка задаётся в декартовых координатах.
+        # Форма отрезка — исходные поля сохранены.
+        self.segment_form_page = QWidget()
+        self.creation_form = QFormLayout(self.segment_form_page)
         self.x1_input = QLineEdit("0")
         self.y1_input = QLineEdit("0")
+        self.creation_form.addRow("X₁:", self.x1_input)
+        self.creation_form.addRow("Y₁:", self.y1_input)
 
-        form.addRow("X₁:", self.x1_input)
-        form.addRow("Y₁:", self.y1_input)
-
-        # Выбор системы координат конечной точки.
         self.coordinate_mode = QComboBox()
-        self.coordinate_mode.addItems(
-            ["Декартовы", "Полярные"]
-        )
-
-        form.addRow(
-            "Конечная точка:",
-            self.coordinate_mode
-        )
+        self.coordinate_mode.addItems(["Декартовы", "Полярные"])
+        self.creation_form.addRow("Конечная точка:", self.coordinate_mode)
 
         self.x2_input = QLineEdit("3")
         self.y2_input = QLineEdit("4")
-
         self.x2_label = QLabel("X₂:")
         self.y2_label = QLabel("Y₂:")
+        self.creation_form.addRow(self.x2_label, self.x2_input)
+        self.creation_form.addRow(self.y2_label, self.y2_input)
+        self.creation_form_widget.addWidget(self.segment_form_page)
 
-        form.addRow(self.x2_label, self.x2_input)
-        form.addRow(self.y2_label, self.y2_input)
+        # Форма окружности: центр и радиус/диаметр.
+        self.circle_form_page = QWidget()
+        self.circle_form = QFormLayout(self.circle_form_page)
+        self.circle_x_input = QLineEdit("0")
+        self.circle_y_input = QLineEdit("0")
+        self.circle_size_input = QLineEdit("5")
+        self.circle_size_label = QLabel("Радиус:")
+        self.circle_form.addRow("X центра:", self.circle_x_input)
+        self.circle_form.addRow("Y центра:", self.circle_y_input)
+        self.circle_form.addRow(self.circle_size_label, self.circle_size_input)
+        self.creation_form_widget.addWidget(self.circle_form_page)
 
-        build_layout.addLayout(form)
-        
+        # Окружность: две точки задают концы диаметра.
+        self.circle_two_points_page = QWidget()
+        self.circle_two_points_form = QFormLayout(self.circle_two_points_page)
+        self.circle_two_x1_input = QLineEdit("0")
+        self.circle_two_y1_input = QLineEdit("0")
+        self.circle_two_x2_input = QLineEdit("10")
+        self.circle_two_y2_input = QLineEdit("0")
+        self.circle_two_points_form.addRow("X первой точки:", self.circle_two_x1_input)
+        self.circle_two_points_form.addRow("Y первой точки:", self.circle_two_y1_input)
+        self.circle_two_points_form.addRow("X второй точки:", self.circle_two_x2_input)
+        self.circle_two_points_form.addRow("Y второй точки:", self.circle_two_y2_input)
+        self.creation_form_widget.addWidget(self.circle_two_points_page)
+
+        # Окружность: три точки на окружности.
+        self.circle_three_points_page = QWidget()
+        self.circle_three_points_form = QFormLayout(self.circle_three_points_page)
+        self.circle_three_x1_input = QLineEdit("0")
+        self.circle_three_y1_input = QLineEdit("0")
+        self.circle_three_x2_input = QLineEdit("5")
+        self.circle_three_y2_input = QLineEdit("5")
+        self.circle_three_x3_input = QLineEdit("10")
+        self.circle_three_y3_input = QLineEdit("0")
+        self.circle_three_points_form.addRow("X первой точки:", self.circle_three_x1_input)
+        self.circle_three_points_form.addRow("Y первой точки:", self.circle_three_y1_input)
+        self.circle_three_points_form.addRow("X второй точки:", self.circle_three_x2_input)
+        self.circle_three_points_form.addRow("Y второй точки:", self.circle_three_y2_input)
+        self.circle_three_points_form.addRow("X третьей точки:", self.circle_three_x3_input)
+        self.circle_three_points_form.addRow("Y третьей точки:", self.circle_three_y3_input)
+        self.creation_form_widget.addWidget(self.circle_three_points_page)
+
+        # Дуга: три точки.
+        self.arc_three_points_page = QWidget()
+        self.arc_three_points_form = QFormLayout(self.arc_three_points_page)
+        self.arc_x1_input = QLineEdit("0")
+        self.arc_y1_input = QLineEdit("0")
+        self.arc_x2_input = QLineEdit("5")
+        self.arc_y2_input = QLineEdit("5")
+        self.arc_x3_input = QLineEdit("10")
+        self.arc_y3_input = QLineEdit("0")
+        self.arc_three_points_form.addRow("X начальной точки:", self.arc_x1_input)
+        self.arc_three_points_form.addRow("Y начальной точки:", self.arc_y1_input)
+        self.arc_three_points_form.addRow("X второй точки:", self.arc_x2_input)
+        self.arc_three_points_form.addRow("Y второй точки:", self.arc_y2_input)
+        self.arc_three_points_form.addRow("X конечной точки:", self.arc_x3_input)
+        self.arc_three_points_form.addRow("Y конечной точки:", self.arc_y3_input)
+        self.creation_form_widget.addWidget(self.arc_three_points_page)
+
+        # Дуга: центр, радиус и углы. Радиус необходим, чтобы задать размер дуги.
+        self.arc_center_angles_page = QWidget()
+        self.arc_center_angles_form = QFormLayout(self.arc_center_angles_page)
+        self.arc_center_x_input = QLineEdit("0")
+        self.arc_center_y_input = QLineEdit("0")
+        self.arc_radius_input = QLineEdit("5")
+        self.arc_start_angle_input = QLineEdit("0")
+        self.arc_end_angle_input = QLineEdit("90")
+        self.arc_center_angles_form.addRow("X центра:", self.arc_center_x_input)
+        self.arc_center_angles_form.addRow("Y центра:", self.arc_center_y_input)
+        self.arc_center_angles_form.addRow("Радиус:", self.arc_radius_input)
+        self.arc_center_angles_form.addRow("Начальный угол:", self.arc_start_angle_input)
+        self.arc_center_angles_form.addRow("Конечный угол:", self.arc_end_angle_input)
+        self.creation_form_widget.addWidget(self.arc_center_angles_page)
+
+        # Прямоугольник: две противоположные точки.
+        self.rectangle_two_points_page = QWidget()
+        self.rectangle_two_points_form = QFormLayout(self.rectangle_two_points_page)
+        self.rect_x1_input = QLineEdit("0")
+        self.rect_y1_input = QLineEdit("0")
+        self.rect_x2_input = QLineEdit("10")
+        self.rect_y2_input = QLineEdit("5")
+        self.rectangle_two_points_form.addRow("X₁:", self.rect_x1_input)
+        self.rectangle_two_points_form.addRow("Y₁:", self.rect_y1_input)
+        self.rectangle_two_points_form.addRow("X₂:", self.rect_x2_input)
+        self.rectangle_two_points_form.addRow("Y₂:", self.rect_y2_input)
+        self.creation_form_widget.addWidget(self.rectangle_two_points_page)
+
+        # Прямоугольник: точка, ширина и высота.
+        self.rectangle_point_size_page = QWidget()
+        self.rectangle_point_size_form = QFormLayout(self.rectangle_point_size_page)
+        self.rect_point_x_input = QLineEdit("0")
+        self.rect_point_y_input = QLineEdit("0")
+        self.rect_point_width_input = QLineEdit("10")
+        self.rect_point_height_input = QLineEdit("5")
+        self.rectangle_point_size_form.addRow("X точки:", self.rect_point_x_input)
+        self.rectangle_point_size_form.addRow("Y точки:", self.rect_point_y_input)
+        self.rectangle_point_size_form.addRow("Ширина:", self.rect_point_width_input)
+        self.rectangle_point_size_form.addRow("Высота:", self.rect_point_height_input)
+        self.creation_form_widget.addWidget(self.rectangle_point_size_page)
+
+        # Прямоугольник: центр, ширина и высота.
+        self.rectangle_center_size_page = QWidget()
+        self.rectangle_center_size_form = QFormLayout(self.rectangle_center_size_page)
+        self.rect_center_x_input = QLineEdit("0")
+        self.rect_center_y_input = QLineEdit("0")
+        self.rect_center_width_input = QLineEdit("10")
+        self.rect_center_height_input = QLineEdit("5")
+        self.rectangle_center_size_form.addRow("X центра:", self.rect_center_x_input)
+        self.rectangle_center_size_form.addRow("Y центра:", self.rect_center_y_input)
+        self.rectangle_center_size_form.addRow("Ширина:", self.rect_center_width_input)
+        self.rectangle_center_size_form.addRow("Высота:", self.rect_center_height_input)
+        self.creation_form_widget.addWidget(self.rectangle_center_size_page)
+
+        # Прямоугольник: фаска и скругление.
+        self.rectangle_chamfer_page = QWidget()
+        self.rectangle_chamfer_form = QFormLayout(self.rectangle_chamfer_page)
+        self.rect_chamfer_x_input = QLineEdit("0")
+        self.rect_chamfer_y_input = QLineEdit("0")
+        self.rect_chamfer_width_input = QLineEdit("10")
+        self.rect_chamfer_height_input = QLineEdit("5")
+        self.rect_chamfer_size_input = QLineEdit("1")
+        self.rect_rounding_size_input = QLineEdit("0")
+        self.rectangle_chamfer_form.addRow("X первой точки:", self.rect_chamfer_x_input)
+        self.rectangle_chamfer_form.addRow("Y первой точки:", self.rect_chamfer_y_input)
+        self.rectangle_chamfer_form.addRow("Ширина:", self.rect_chamfer_width_input)
+        self.rectangle_chamfer_form.addRow("Высота:", self.rect_chamfer_height_input)
+        self.rectangle_chamfer_form.addRow("Размер фаски:", self.rect_chamfer_size_input)
+        self.rectangle_chamfer_form.addRow("Радиус скругления:", self.rect_rounding_size_input)
+        self.creation_form_widget.addWidget(self.rectangle_chamfer_page)
+
         # -------------------------------------------------
         # Выбор текущего стиля линии.
         # -------------------------------------------------
@@ -493,8 +710,9 @@ class MainWindow(QMainWindow):
 
         if current_index >= 0:
             self.line_style_combo.setCurrentIndex(current_index)
-
-        form.addRow(
+        style_form = QFormLayout()
+        build_layout.addLayout(style_form)
+        style_form.addRow(
             "Стиль линии:",
             self.line_style_combo
         )
@@ -507,7 +725,7 @@ class MainWindow(QMainWindow):
         self.build_button = QPushButton("Построить отрезок")
 
         self.build_button.clicked.connect(
-            self.create_segment
+            self.create_current_primitive
         )
 
         build_layout.addWidget(self.build_button)
@@ -604,7 +822,7 @@ class MainWindow(QMainWindow):
         # Вкладки занимают свободное пространство.
         side_layout.addWidget(tabs, 1)
         
-                # -------------------------------------------------
+        # -------------------------------------------------
         # Панель свойств выделенного объекта.
         # -------------------------------------------------
 
@@ -631,6 +849,22 @@ class MainWindow(QMainWindow):
         self.selected_style_combo.currentIndexChanged.connect(
             self.apply_style_to_selection
         )
+        
+        # -------------------------------------------------
+        # Геометрические параметры выбранного примитива.
+        # -------------------------------------------------
+
+        self.geometry_properties_widget = QWidget()
+        self.geometry_properties_layout = QFormLayout(
+            self.geometry_properties_widget
+        )
+
+        properties_layout.addRow(
+            self.geometry_properties_widget
+        )
+
+        # Область геометрических параметров изначально скрыта.
+        self.geometry_properties_widget.hide()
 
         # Панель скрыта, пока объекты не выделены.
         self.properties_panel.hide()
@@ -645,10 +879,12 @@ class MainWindow(QMainWindow):
         info_layout = QVBoxLayout(info_panel)
 
         # Параметры текущего отрезка.
-        self.point1_info = QLabel("Точка 1: —")
-        self.point2_info = QLabel("Точка 2: —")
-        self.length_info = QLabel("Длина: —")
-        self.angle_info = QLabel("Угол: —")
+        # Параметры текущего геометрического примитива.
+        self.primitive_type_info = QLabel("Тип объекта: —")
+        self.point1_info = QLabel("Параметр 1: —")
+        self.point2_info = QLabel("Параметр 2: —")
+        self.length_info = QLabel("Параметр 3: —")
+        self.angle_info = QLabel("Параметр 4: —")
         
         # Параметры текущего вида.
         self.cursor_info = QLabel("Координаты курсора: X: —, Y: —")
@@ -656,6 +892,7 @@ class MainWindow(QMainWindow):
         self.rotation_info = QLabel("Угол поворота: 0°")
         self.tool_info = QLabel("Активный инструмент: Нет")
 
+        info_layout.addWidget(self.primitive_type_info)
         info_layout.addWidget(self.point1_info)
         info_layout.addWidget(self.point2_info)
         info_layout.addWidget(self.length_info)
@@ -673,6 +910,547 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(info_panel)
 
         return side_panel
+    
+    
+    def clear_geometry_properties(self):
+        """Очищает поля геометрических параметров."""
+
+        while self.geometry_properties_layout.count():
+            item = self.geometry_properties_layout.takeAt(0)
+
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+
+    def add_geometry_double_field(
+        self,
+        label,
+        value,
+        callback,
+        decimals=3,
+        minimum=-1000000.0,
+        maximum=1000000.0
+    ):
+        """Добавляет числовое поле для геометрического параметра."""
+
+        field = QDoubleSpinBox()
+        field.setDecimals(decimals)
+        field.setRange(minimum, maximum)
+        field.setValue(float(value))
+        field.valueChanged.connect(callback)
+
+        self.geometry_properties_layout.addRow(label, field)
+
+        return field
+
+
+    def add_geometry_int_field(
+        self,
+        label,
+        value,
+        callback,
+        minimum=3,
+        maximum=1000
+    ):
+        """Добавляет целочисленное поле для геометрического параметра."""
+
+        field = QSpinBox()
+        field.setRange(minimum, maximum)
+        field.setValue(int(value))
+        field.valueChanged.connect(callback)
+
+        self.geometry_properties_layout.addRow(label, field)
+
+        return field
+
+
+    def add_geometry_checkbox(self, label, value, callback):
+        """Добавляет переключатель геометрического параметра."""
+
+        field = QCheckBox()
+        field.setChecked(bool(value))
+        field.toggled.connect(callback)
+
+        self.geometry_properties_layout.addRow(label, field)
+
+        return field
+    
+    def create_geometry_properties(self, primitive):
+        """Создаёт поля геометрических параметров выбранного объекта."""
+
+        self.clear_geometry_properties()
+        self.geometry_properties_widget.show()
+
+        primitive_type = type(primitive).__name__
+
+        # -------------------------------------------------
+        # Отрезок.
+        # -------------------------------------------------
+
+        if primitive_type == "Segment":
+
+            self.add_geometry_double_field(
+                "Начало X:",
+                primitive.start.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.start, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Начало Y:",
+                primitive.start.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.start, "y", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Конец X:",
+                primitive.end.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.end, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Конец Y:",
+                primitive.end.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.end, "y", value
+                )
+            )
+
+        # -------------------------------------------------
+        # Окружность.
+        # -------------------------------------------------
+
+        elif primitive_type == "Circle":
+
+            self.add_geometry_double_field(
+                "Центр X:",
+                primitive.center.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Центр Y:",
+                primitive.center.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "y", value
+                )
+            )
+
+            # Радиус и диаметр можно редактировать независимо.
+            # При изменении одного значения второе синхронизируется.
+            self.circle_radius_field = self.add_geometry_double_field(
+                "Радиус:",
+                primitive.radius,
+                lambda value: self.update_circle_size(
+                    primitive, "radius", value
+                ),
+                minimum=0.001
+            )
+
+            self.circle_diameter_field = self.add_geometry_double_field(
+                "Диаметр:",
+                primitive.diameter,
+                lambda value: self.update_circle_size(
+                    primitive, "diameter", value
+                ),
+                minimum=0.002
+            )
+
+        # -------------------------------------------------
+        # Дуга.
+        # -------------------------------------------------
+
+        elif primitive_type == "Arc":
+
+            self.add_geometry_double_field(
+                "Центр X:",
+                primitive.center.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Центр Y:",
+                primitive.center.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "y", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Радиус:",
+                primitive.radius,
+                lambda value: self.update_primitive_attribute(
+                    primitive, "radius", value
+                ),
+                minimum=0.001
+            )
+
+            self.add_geometry_double_field(
+                "Начальный угол (°):",
+                math.degrees(primitive.start_angle),
+                lambda value: self.update_primitive_attribute(
+                    primitive, "start_angle", math.radians(value)
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Конечный угол (°):",
+                math.degrees(primitive.end_angle),
+                lambda value: self.update_primitive_attribute(
+                    primitive, "end_angle", math.radians(value)
+                )
+            )
+
+            self.add_geometry_checkbox(
+                "По часовой стрелке:",
+                primitive.clockwise,
+                lambda value: self.update_primitive_attribute(
+                    primitive, "clockwise", value
+                )
+            )
+
+        # -------------------------------------------------
+        # Прямоугольник.
+        # -------------------------------------------------
+
+        elif primitive_type == "Rectangle":
+
+            self.rectangle_width_field = self.add_geometry_double_field(
+                "Ширина:",
+                primitive.width,
+                lambda value: self.update_rectangle_size(
+                    primitive, "width", value
+                ),
+                minimum=0.001
+            )
+
+            self.rectangle_height_field = self.add_geometry_double_field(
+                "Высота:",
+                primitive.height,
+                lambda value: self.update_rectangle_size(
+                    primitive, "height", value
+                ),
+                minimum=0.001
+            )
+
+            max_corner = min(primitive.width, primitive.height) / 2
+
+            self.rectangle_chamfer_field = self.add_geometry_double_field(
+                "Фаска:",
+                primitive.chamfer,
+                lambda value: self.update_rectangle_corner(
+                    primitive, "chamfer", value
+                ),
+                minimum=0.0,
+                maximum=max_corner
+            )
+
+            self.rectangle_rounding_field = self.add_geometry_double_field(
+                "Скругление:",
+                primitive.corner_radius,
+                lambda value: self.update_rectangle_corner(
+                    primitive, "corner_radius", value
+                ),
+                minimum=0.0,
+                maximum=max_corner
+            )
+
+        # -------------------------------------------------
+        # Эллипс.
+        # -------------------------------------------------
+
+        elif primitive_type == "Ellipse":
+
+            self.add_geometry_double_field(
+                "Центр X:",
+                primitive.center.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Центр Y:",
+                primitive.center.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "y", value
+                )
+            )
+
+            # В интерфейсе задаётся полная длина оси,
+            # а в объекте хранятся полуоси.
+            self.add_geometry_double_field(
+                "Длина оси X:",
+                primitive.radius_x * 2,
+                lambda value: self.update_ellipse_axis(
+                    primitive, "radius_x", value
+                ),
+                minimum=0.002
+            )
+
+            self.add_geometry_double_field(
+                "Длина оси Y:",
+                primitive.radius_y * 2,
+                lambda value: self.update_ellipse_axis(
+                    primitive, "radius_y", value
+                ),
+                minimum=0.002
+            )
+
+        # -------------------------------------------------
+        # Многоугольник.
+        # -------------------------------------------------
+
+        elif primitive_type == "Polygon":
+
+            self.add_geometry_double_field(
+                "Центр X:",
+                primitive.center.x,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "x", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Центр Y:",
+                primitive.center.y,
+                lambda value: self.update_point_coordinate(
+                    primitive.center, "y", value
+                )
+            )
+
+            self.add_geometry_double_field(
+                "Радиус:",
+                primitive.radius,
+                lambda value: self.update_primitive_attribute(
+                    primitive, "radius", value
+                ),
+                minimum=0.001
+            )
+
+            self.add_geometry_int_field(
+                "Количество сторон:",
+                primitive.sides,
+                lambda value: self.update_primitive_attribute(
+                    primitive, "sides", value
+                )
+            )
+
+            variant_field = QComboBox()
+            variant_field.addItems(["Вписанный", "Описанный"])
+            variant_field.setCurrentIndex(
+                0 if primitive.inscribed else 1
+            )
+            variant_field.currentIndexChanged.connect(
+                lambda index: self.update_primitive_attribute(
+                    primitive, "inscribed", index == 0
+                )
+            )
+            self.geometry_properties_layout.addRow(
+                "Вариант построения:",
+                variant_field
+            )
+
+            self.add_geometry_double_field(
+                "Угол поворота (°):",
+                math.degrees(primitive.rotation_angle),
+                lambda value: self.update_primitive_attribute(
+                    primitive, "rotation_angle", math.radians(value)
+                )
+            )
+
+        # -------------------------------------------------
+        # Сплайн.
+        # -------------------------------------------------
+
+        elif primitive_type == "Spline":
+
+            for index, point in enumerate(primitive.control_points):
+
+                self.add_geometry_double_field(
+                    f"Точка {index + 1} X:",
+                    point.x,
+                    lambda value, point=point:
+                        self.update_point_coordinate(point, "x", value)
+                )
+
+                self.add_geometry_double_field(
+                    f"Точка {index + 1} Y:",
+                    point.y,
+                    lambda value, point=point:
+                        self.update_point_coordinate(point, "y", value)
+                )
+
+                remove_button = QPushButton(
+                    f"Удалить точку {index + 1}"
+                )
+                remove_button.setEnabled(
+                    len(primitive.control_points) > 2
+                )
+                remove_button.clicked.connect(
+                    lambda checked=False, point_index=index:
+                        self.remove_spline_control_point(
+                            primitive, point_index
+                        )
+                )
+                self.geometry_properties_layout.addRow(remove_button)
+
+            add_point_button = QPushButton(
+                "Добавить контрольную точку"
+            )
+            add_point_button.clicked.connect(
+                lambda checked=False:
+                    self.add_spline_control_point(primitive)
+            )
+            self.geometry_properties_layout.addRow(add_point_button)
+
+    def update_point_coordinate(self, point, coordinate, value):
+        """Изменяет координату точки."""
+
+        setattr(point, coordinate, value)
+        self.drawing_area.update()
+
+
+    def update_primitive_attribute(self, primitive, attribute, value):
+        """Изменяет атрибут геометрического объекта."""
+
+        setattr(primitive, attribute, value)
+        self.drawing_area.update()
+
+
+    def update_circle_size(self, primitive, dimension, value):
+        """Изменяет радиус или диаметр окружности."""
+
+        if dimension == "diameter":
+            primitive.radius = value / 2
+        else:
+            primitive.radius = value
+
+        # Синхронизируем оба поля, не вызывая повторные обработчики.
+        self.circle_radius_field.blockSignals(True)
+        self.circle_radius_field.setValue(primitive.radius)
+        self.circle_radius_field.blockSignals(False)
+
+        self.circle_diameter_field.blockSignals(True)
+        self.circle_diameter_field.setValue(primitive.diameter)
+        self.circle_diameter_field.blockSignals(False)
+
+        self.drawing_area.update()
+
+
+    def update_ellipse_axis(self, primitive, attribute, value):
+        """Изменяет полную длину одной из осей эллипса."""
+
+        setattr(primitive, attribute, value / 2)
+        self.drawing_area.update()
+
+
+    def update_rectangle_size(self, primitive, dimension, value):
+        """Изменяет размеры прямоугольника."""
+
+        if dimension == "width":
+            primitive.top_right.x = primitive.bottom_left.x + value
+        else:
+            primitive.top_right.y = primitive.bottom_left.y + value
+
+        max_corner = min(primitive.width, primitive.height) / 2
+
+        primitive.chamfer = min(primitive.chamfer, max_corner)
+        primitive.corner_radius = min(
+            primitive.corner_radius, max_corner
+        )
+
+        # После изменения размеров обновляем допустимые значения фаски
+        # и скругления, а также сами поля ввода.
+        self.rectangle_chamfer_field.blockSignals(True)
+        self.rectangle_chamfer_field.setMaximum(max_corner)
+        self.rectangle_chamfer_field.setValue(primitive.chamfer)
+        self.rectangle_chamfer_field.blockSignals(False)
+
+        self.rectangle_rounding_field.blockSignals(True)
+        self.rectangle_rounding_field.setMaximum(max_corner)
+        self.rectangle_rounding_field.setValue(primitive.corner_radius)
+        self.rectangle_rounding_field.blockSignals(False)
+
+        self.drawing_area.update()
+
+
+    def update_rectangle_corner(self, primitive, attribute, value):
+        """Изменяет фаску или скругление прямоугольника."""
+
+        max_corner = min(primitive.width, primitive.height) / 2
+        value = min(value, max_corner)
+
+        if attribute == "chamfer":
+            primitive.chamfer = value
+            if value > 0:
+                primitive.corner_radius = 0.0
+        else:
+            primitive.corner_radius = value
+            if value > 0:
+                primitive.chamfer = 0.0
+
+        # Фаска и скругление взаимоисключающие параметры.
+        self.rectangle_chamfer_field.blockSignals(True)
+        self.rectangle_chamfer_field.setValue(primitive.chamfer)
+        self.rectangle_chamfer_field.blockSignals(False)
+
+        self.rectangle_rounding_field.blockSignals(True)
+        self.rectangle_rounding_field.setValue(primitive.corner_radius)
+        self.rectangle_rounding_field.blockSignals(False)
+
+        self.drawing_area.update()
+
+
+    def add_spline_control_point(self, primitive):
+        """Добавляет новую контрольную точку в конец сплайна."""
+
+        points = primitive.control_points
+
+        if len(points) >= 2:
+            previous = points[-2]
+            last = points[-1]
+            new_point = Point(
+                last.x + (last.x - previous.x),
+                last.y + (last.y - previous.y)
+            )
+        elif points:
+            new_point = Point(points[-1].x + 1.0, points[-1].y)
+        else:
+            new_point = Point(0.0, 0.0)
+
+        primitive.control_points.append(new_point)
+
+        self.create_geometry_properties(primitive)
+        self.drawing_area.update()
+
+
+    def remove_spline_control_point(self, primitive, index):
+        """Удаляет выбранную контрольную точку сплайна."""
+
+        if len(primitive.control_points) <= 2:
+            QMessageBox.information(
+                self,
+                "Удаление точки",
+                "У сплайна должно оставаться не менее двух контрольных точек."
+            )
+            return
+
+        if 0 <= index < len(primitive.control_points):
+            primitive.control_points.pop(index)
+
+        self.create_geometry_properties(primitive)
+        self.drawing_area.update()
 
     # -------------------------------------------------
     # Координаты
@@ -913,74 +1691,220 @@ class MainWindow(QMainWindow):
 
         self.line_style_combo.blockSignals(False)
 
-    def update_segment_info(self, segment):
-        """Отображает координаты, длину и угол отрезка."""
+    def update_selection_info(self, selected_primitives):
+        """Обновляет информацию о выделенных геометрических объектах."""
 
-        self.current_segment = segment
+        if not selected_primitives:
+            self.current_primitive = None
+            self.clear_primitive_info()
+            return
 
-        start = segment.start
-        end = segment.end
+        if len(selected_primitives) > 1:
+            self.current_primitive = None
 
-        self.point1_info.setText(
-            f"Точка 1: ({start.x:.3f}, {start.y:.3f})"
-        )
+            self.primitive_type_info.setText("Тип объекта: Несколько объектов")
+            self.point1_info.setText("Выделено объектов: " + str(len(selected_primitives)))
+            self.point2_info.setText("Параметр 2: —")
+            self.length_info.setText("Параметр 3: —")
+            self.angle_info.setText("Параметр 4: —")
+            return
 
-        self.point2_info.setText(
-            f"Точка 2: ({end.x:.3f}, {end.y:.3f})"
-        )
+        self.update_primitive_info(selected_primitives[0])
 
-        self.length_info.setText(
-            f"Длина: {segment.length:.3f}"
-        )
 
-        # Если отрезок задан полярными координатами,
-        # показываем исходный угол пользователя первым.
-        if segment.input_angle is not None:
-            angle = segment.input_angle
+    def update_primitive_info(self, primitive):
+        """Отображает геометрические параметры выбранного примитива."""
 
-            if segment.input_angle_degrees:
-                degrees = angle
-                radians = math.radians(angle)
+        self.current_primitive = primitive
 
-                angle_text = (
-                    f"{degrees:.3f}° ({radians:.3f} рад)"
-                )
-            else:
-                radians = angle
-                degrees = math.degrees(angle)
+        # Отрезок.
+        if isinstance(primitive, Segment):
 
-                angle_text = (
-                    f"{radians:.3f} рад ({degrees:.3f}°)"
-                )
+            self.primitive_type_info.setText("Тип объекта: Отрезок")
 
-        else:
-            # Если угол не вводили, например при построении
-            # по декартовым координатам или мышью,
-            # вычисляем его по геометрии отрезка.
-            radians = segment.angle
+            self.point1_info.setText(
+                f"Начало: ({primitive.start.x:.3f}, {primitive.start.y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Конец: ({primitive.end.x:.3f}, {primitive.end.y:.3f})"
+            )
+
+            self.length_info.setText(
+                f"Длина: {primitive.length:.3f}"
+            )
+
+            radians = primitive.angle
             degrees = math.degrees(radians)
 
-            # В этом случае первой показываем единицу,
-            # выбранную в настройках.
             if self.angle_unit_combo.currentText() == "Градусы":
-                angle_text = (
-                    f"{degrees:.3f}° ({radians:.3f} рад)"
-                )
+                angle_text = f"{degrees:.3f}° ({radians:.3f} рад)"
             else:
-                angle_text = (
-                    f"{radians:.3f} рад ({degrees:.3f}°)"
-                )
+                angle_text = f"{radians:.3f} рад ({degrees:.3f}°)"
 
-        self.angle_info.setText(f"Угол: {angle_text}")
+            self.angle_info.setText(f"Угол: {angle_text}")
+
+        # Окружность.
+        elif isinstance(primitive, Circle):
+
+            self.primitive_type_info.setText("Тип объекта: Окружность")
+
+            self.point1_info.setText(
+                f"Центр: ({primitive.center.x:.3f}, {primitive.center.y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Радиус: {primitive.radius:.3f}"
+            )
+
+            self.length_info.setText(
+                f"Диаметр: {primitive.diameter:.3f}"
+            )
+
+            self.angle_info.setText(
+                f"Длина окружности: {2 * math.pi * primitive.radius:.3f}"
+            )
+
+        # Дуга.
+        elif isinstance(primitive, Arc):
+
+            self.primitive_type_info.setText("Тип объекта: Дуга")
+
+            self.point1_info.setText(
+                f"Центр: ({primitive.center.x:.3f}, {primitive.center.y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Радиус: {primitive.radius:.3f}"
+            )
+
+            self.length_info.setText(
+                f"Начальный угол: {math.degrees(primitive.start_angle):.3f}°"
+            )
+
+            self.angle_info.setText(
+                f"Конечный угол: {math.degrees(primitive.end_angle):.3f}°"
+            )
+
+        # Прямоугольник.
+        elif isinstance(primitive, Rectangle):
+
+            self.primitive_type_info.setText("Тип объекта: Прямоугольник")
+
+            self.point1_info.setText(
+                f"Ширина: {primitive.width:.3f}"
+            )
+
+            self.point2_info.setText(
+                f"Высота: {primitive.height:.3f}"
+            )
+
+            self.length_info.setText(
+                f"Площадь: {primitive.width * primitive.height:.3f}"
+            )
+
+            self.angle_info.setText(
+                f"Периметр: {2 * (primitive.width + primitive.height):.3f}"
+            )
+
+        # Эллипс.
+        elif isinstance(primitive, Ellipse):
+
+            self.primitive_type_info.setText("Тип объекта: Эллипс")
+
+            self.point1_info.setText(
+                f"Центр: ({primitive.center.x:.3f}, {primitive.center.y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Полуось X: {primitive.radius_x:.3f}"
+            )
+
+            self.length_info.setText(
+                f"Полуось Y: {primitive.radius_y:.3f}"
+            )
+
+            self.angle_info.setText(
+                f"Площадь: {math.pi * primitive.radius_x * primitive.radius_y:.3f}"
+            )
+
+        # Многоугольник.
+        elif isinstance(primitive, Polygon):
+
+            self.primitive_type_info.setText("Тип объекта: Многоугольник")
+
+            self.point1_info.setText(
+                f"Центр: ({primitive.center.x:.3f}, {primitive.center.y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Количество сторон: {primitive.sides}"
+            )
+
+            self.length_info.setText(
+                f"Радиус: {primitive.radius:.3f}"
+            )
+
+            self.angle_info.setText(
+                "Тип построения: "
+                + ("Вписанный" if primitive.inscribed else "Описанный")
+            )
+
+        # Сплайн.
+        elif isinstance(primitive, Spline):
+
+            self.primitive_type_info.setText("Тип объекта: Сплайн")
+
+            points = primitive.control_points
+
+            self.point1_info.setText(
+                f"Начальная точка: ({points[0].x:.3f}, {points[0].y:.3f})"
+            )
+
+            self.point2_info.setText(
+                f"Конечная точка: ({points[-1].x:.3f}, {points[-1].y:.3f})"
+            )
+
+            self.length_info.setText(
+                f"Количество управляющих точек: {len(points)}"
+            )
+
+            curve_points = primitive.get_curve_points()
+            curve_length = sum(
+                math.hypot(
+                    curve_points[i + 1].x - curve_points[i].x,
+                    curve_points[i + 1].y - curve_points[i].y
+                )
+                for i in range(len(curve_points) - 1)
+            )
+
+            self.angle_info.setText(
+                f"Приблизительная длина: {curve_length:.3f}"
+            )
+
+
+    def clear_primitive_info(self):
+        """Очищает информацию о геометрическом примитиве."""
+
+        self.primitive_type_info.setText("Тип объекта: —")
+        self.point1_info.setText("Параметр 1: —")
+        self.point2_info.setText("Параметр 2: —")
+        self.length_info.setText("Параметр 3: —")
+        self.angle_info.setText("Параметр 4: —")
+
+
+    def update_segment_info(self, segment):
+        """Сохраняет совместимость с существующим сигналом создания отрезка."""
+
+        self.update_primitive_info(segment)
 
 
     def refresh_segment_info(self, *_):
-        """Обновляет угол при изменении единицы измерения."""
+        """Обновляет информацию при изменении единиц измерения угла."""
 
-        if self.current_segment is not None:
-            self.update_segment_info(
-                self.current_segment
-            )
+        if self.current_primitive is not None:
+            self.update_primitive_info(self.current_primitive)
+
 
     def update_info_after_deletion(self):
         """Обновляет информацию после удаления отрезка."""
@@ -1017,36 +1941,43 @@ class MainWindow(QMainWindow):
     #     )
     #     self.update_active_tool_info()
     
+
     def set_edit_mode(self, enabled):
         """Включает или выключает режим редактирования."""
 
         self.controller.set_edit_mode(enabled)
-
         self.tool_panel.setVisible(enabled)
-
+        # При включении режима редактирования снимаем выделение.
+        if enabled:
+            self.drawing_area.selected_primitives.clear()
+            self.drawing_area.selection_changed.emit([])
+            self.drawing_area.update()
         if enabled:
             selected_tool = self.tool_panel.get_current_tool()
-
             if selected_tool is None:
                 selected_tool = "segment"
                 self.tool_panel.set_current_tool(selected_tool)
-
             self.controller.set_tool(selected_tool)
-            print("После синхронизации:", self.controller.current_tool)
+            self.update_creation_fields(
+                self.controller.current_tool,
+                self.controller.current_creation_method
+            )
+        else:
+            # При выключении редактирования возвращаем форму отрезка.
+            self.update_creation_fields("segment", "two_points")
 
-        self.drawing_area.set_tool(
-            self.controller.current_tool
-        )
-
+        self.drawing_area.set_tool(self.controller.current_tool)
         self.update_active_tool_info()
+
+        # Обновляем свойства выбранных объектов при смене режима.
+        # self.update_properties_panel(
+        #     self.drawing_area.selected_primitives
+        # )
         
-        print("Кнопка в панели:", selected_tool)
         print("Инструмент контроллера:", self.controller.current_tool)
         print("Режим редактирования:", self.controller.is_editing)
 
-    # -------------------------------------------------
-    # Режим перемещения рукой рабочей области
-    # -------------------------------------------------
+
     def activate_hand_tool(self):
         """Включает или выключает инструмент Hand."""
 
@@ -1069,20 +2000,345 @@ class MainWindow(QMainWindow):
         )
         self.update_active_tool_info()
             
+    def activate_creation_method(self, tool_name, method_name):
+        """Активирует выбранный способ создания примитива."""
+
+        if not self.controller.set_tool(
+            tool_name,
+            creation_method=method_name
+        ):
+            return
+
+        self.drawing_area.set_tool(tool_name)
+        self.drawing_area.set_creation_method(method_name)
+        self.update_creation_fields(tool_name, method_name)
+        self.update_active_tool_info()
+
+        print("Выбран инструмент:", self.controller.current_tool)
+        print("Выбран способ:", self.controller.current_creation_method)
+        print("Способ в DrawingArea:", self.drawing_area.current_creation_method)
+
     def activate_edit_tool(self, tool_name):
         """Активирует инструмент редактирования."""
 
-        # Проверяем возможность выбора инструмента.
         if self.controller.set_tool(tool_name):
-
-            # Отключаем инструмент навигации.
             self.controller.set_view_tool(None)
             self.drawing_area.set_navigation_tool(None)
-
-            # Передаём инструмент рабочей области.
             self.drawing_area.set_tool(tool_name)
+            self.update_creation_fields(
+                tool_name,
+                self.controller.current_creation_method
+            )
+
         self.update_active_tool_info()
-            
+        print("Выбран инструмент:", self.controller.current_tool)
+        print("Выбран способ:", self.controller.current_creation_method)
+
+    def update_creation_fields(self, tool_name, method_name):
+        """Переключает страницу формы точного ввода."""
+
+        page = None
+        button_text = None
+
+        if tool_name in (None, "segment"):
+            page = self.segment_form_page
+            button_text = "Построить отрезок"
+
+        elif tool_name == "circle":
+            circle_pages = {
+                "center_radius": self.circle_form_page,
+                "center_diameter": self.circle_form_page,
+                "two_points": self.circle_two_points_page,
+                "three_points": self.circle_three_points_page,
+            }
+            page = circle_pages.get(method_name, self.circle_form_page)
+            button_text = "Построить окружность"
+            self.circle_size_label.setText(
+                "Диаметр:" if method_name == "center_diameter" else "Радиус:"
+            )
+
+        elif tool_name == "arc":
+            page = (
+                self.arc_center_angles_page
+                if method_name == "center_angles"
+                else self.arc_three_points_page
+            )
+            button_text = "Построить дугу"
+
+        elif tool_name == "rectangle":
+            pages = {
+                "two_points": self.rectangle_two_points_page,
+                "point_size": self.rectangle_point_size_page,
+                "center_size": self.rectangle_center_size_page,
+                "chamfer_rounding": self.rectangle_chamfer_page,
+            }
+            page = pages.get(method_name, self.rectangle_two_points_page)
+            button_text = "Построить прямоугольник"
+
+        if page is None:
+            self.creation_form_widget.hide()
+            self.build_button.hide()
+            return
+
+        self.creation_form_widget.setCurrentWidget(page)
+        self.creation_form_widget.show()
+        self.build_button.setText(button_text)
+        self.build_button.show()
+
+    def _read_number(self, field, field_name):
+        """Считывает конечное вещественное число из поля."""
+
+        value = float(field.text().strip().replace(",", "."))
+        if not math.isfinite(value):
+            raise ValueError(
+                f"Поле «{field_name}» должно содержать конечное число."
+            )
+        return value
+
+    def create_current_primitive(self):
+        """Запускает построение активного примитива по введённым значениям."""
+
+        tool_name = self.controller.current_tool
+
+        if tool_name in (None, "segment"):
+            self.create_segment()
+        elif tool_name == "circle":
+            self.create_circle()
+        elif tool_name == "arc":
+            self.create_arc()
+        elif tool_name == "rectangle":
+            self.create_rectangle()
+
+    def create_circle(self):
+        """Создаёт окружность выбранным способом точного ввода."""
+
+        try:
+            method = self.controller.current_creation_method
+
+            if method in ("two_points", "three_points"):
+                if method == "two_points":
+                    p1 = Point(
+                        self._read_number(self.circle_two_x1_input, "X первой точки"),
+                        self._read_number(self.circle_two_y1_input, "Y первой точки")
+                    )
+                    p2 = Point(
+                        self._read_number(self.circle_two_x2_input, "X второй точки"),
+                        self._read_number(self.circle_two_y2_input, "Y второй точки")
+                    )
+                    center_x = (p1.x + p2.x) / 2
+                    center_y = (p1.y + p2.y) / 2
+                    radius = math.hypot(p2.x - p1.x, p2.y - p1.y) / 2
+                else:
+                    p1 = Point(
+                        self._read_number(self.circle_three_x1_input, "X первой точки"),
+                        self._read_number(self.circle_three_y1_input, "Y первой точки")
+                    )
+                    p2 = Point(
+                        self._read_number(self.circle_three_x2_input, "X второй точки"),
+                        self._read_number(self.circle_three_y2_input, "Y второй точки")
+                    )
+                    p3 = Point(
+                        self._read_number(self.circle_three_x3_input, "X третьей точки"),
+                        self._read_number(self.circle_three_y3_input, "Y третьей точки")
+                    )
+
+                    determinant = 2 * (
+                        p1.x * (p2.y - p3.y)
+                        + p2.x * (p3.y - p1.y)
+                        + p3.x * (p1.y - p2.y)
+                    )
+                    if abs(determinant) < 1e-12:
+                        raise ValueError(
+                            "Три точки не должны лежать на одной прямой."
+                        )
+
+                    p1_sq = p1.x ** 2 + p1.y ** 2
+                    p2_sq = p2.x ** 2 + p2.y ** 2
+                    p3_sq = p3.x ** 2 + p3.y ** 2
+
+                    center_x = (
+                        p1_sq * (p2.y - p3.y)
+                        + p2_sq * (p3.y - p1.y)
+                        + p3_sq * (p1.y - p2.y)
+                    ) / determinant
+                    center_y = (
+                        p1_sq * (p3.x - p2.x)
+                        + p2_sq * (p1.x - p3.x)
+                        + p3_sq * (p2.x - p1.x)
+                    ) / determinant
+                    radius = math.hypot(p1.x - center_x, p1.y - center_y)
+
+            else:
+                center_x = self._read_number(self.circle_x_input, "X центра")
+                center_y = self._read_number(self.circle_y_input, "Y центра")
+                size = self._read_number(self.circle_size_input, "Радиус/диаметр")
+                if size <= 0:
+                    raise ValueError("Радиус или диаметр должны быть больше нуля.")
+                radius = size / 2 if method == "center_diameter" else size
+
+            if radius <= 0 or not math.isfinite(radius):
+                raise ValueError("Радиус окружности должен быть больше нуля.")
+
+            circle = Circle(
+                center=Point(center_x, center_y),
+                radius=radius,
+                style_id=self.current_style_id
+            )
+            self.drawing_area.add_primitive(circle)
+            self.drawing_area.update()
+
+        except (ValueError, TypeError) as error:
+            QMessageBox.warning(
+                self,
+                "Ошибка ввода",
+                f"Проверьте введённые параметры окружности.\\n{error}"
+            )
+
+    def create_arc(self):
+        """Создаёт дугу по трём точкам или по центру, радиусу и углам."""
+
+        try:
+            if self.controller.current_creation_method == "center_angles":
+                center_x = self._read_number(self.arc_center_x_input, "X центра")
+                center_y = self._read_number(self.arc_center_y_input, "Y центра")
+                radius = self._read_number(self.arc_radius_input, "Радиус")
+                start_angle = self._read_number(
+                    self.arc_start_angle_input, "Начальный угол"
+                )
+                end_angle = self._read_number(
+                    self.arc_end_angle_input, "Конечный угол"
+                )
+
+                if radius <= 0:
+                    raise ValueError("Радиус дуги должен быть больше нуля.")
+
+                if self.angle_unit_combo.currentText() == "Градусы":
+                    start_angle = math.radians(start_angle)
+                    end_angle = math.radians(end_angle)
+
+                arc = Arc(
+                    center=Point(center_x, center_y),
+                    radius=radius,
+                    start_angle=start_angle,
+                    end_angle=end_angle,
+                    style_id=self.current_style_id
+                )
+            else:
+                start = Point(
+                    self._read_number(self.arc_x1_input, "X начальной точки"),
+                    self._read_number(self.arc_y1_input, "Y начальной точки")
+                )
+                middle = Point(
+                    self._read_number(self.arc_x2_input, "X второй точки"),
+                    self._read_number(self.arc_y2_input, "Y второй точки")
+                )
+                end = Point(
+                    self._read_number(self.arc_x3_input, "X конечной точки"),
+                    self._read_number(self.arc_y3_input, "Y конечной точки")
+                )
+                arc = Arc.from_three_points(start, middle, end)
+                arc.style_id = self.current_style_id
+
+            self.drawing_area.add_primitive(arc)
+            self.drawing_area.update()
+
+        except (ValueError, TypeError, ZeroDivisionError) as error:
+            QMessageBox.warning(
+                self,
+                "Ошибка ввода",
+                f"Проверьте введённые параметры дуги.\\n{error}"
+            )
+
+    def create_rectangle(self):
+        """Создаёт прямоугольник выбранным способом точного ввода."""
+
+        try:
+            method = self.controller.current_creation_method
+            chamfer = 0.0
+            corner_radius = 0.0
+
+            if method == "two_points":
+                first = Point(
+                    self._read_number(self.rect_x1_input, "X₁"),
+                    self._read_number(self.rect_y1_input, "Y₁")
+                )
+                second = Point(
+                    self._read_number(self.rect_x2_input, "X₂"),
+                    self._read_number(self.rect_y2_input, "Y₂")
+                )
+
+            elif method == "center_size":
+                center_x = self._read_number(self.rect_center_x_input, "X центра")
+                center_y = self._read_number(self.rect_center_y_input, "Y центра")
+                width = self._read_number(
+                    self.rect_center_width_input, "Ширина"
+                )
+                height = self._read_number(
+                    self.rect_center_height_input, "Высота"
+                )
+                if width <= 0 or height <= 0:
+                    raise ValueError("Ширина и высота должны быть больше нуля.")
+                first = Point(center_x - width / 2, center_y - height / 2)
+                second = Point(center_x + width / 2, center_y + height / 2)
+
+            elif method == "chamfer_rounding":
+                x = self._read_number(self.rect_chamfer_x_input, "X первой точки")
+                y = self._read_number(self.rect_chamfer_y_input, "Y первой точки")
+                width = self._read_number(
+                    self.rect_chamfer_width_input, "Ширина"
+                )
+                height = self._read_number(
+                    self.rect_chamfer_height_input, "Высота"
+                )
+                chamfer = self._read_number(
+                    self.rect_chamfer_size_input, "Размер фаски"
+                )
+                corner_radius = self._read_number(
+                    self.rect_rounding_size_input, "Радиус скругления"
+                )
+                if width <= 0 or height <= 0:
+                    raise ValueError("Ширина и высота должны быть больше нуля.")
+                if chamfer < 0 or corner_radius < 0:
+                    raise ValueError("Фаска и радиус скругления не могут быть отрицательными.")
+                first = Point(x, y)
+                second = Point(x + width, y + height)
+
+            else:  # point_size
+                x = self._read_number(self.rect_point_x_input, "X точки")
+                y = self._read_number(self.rect_point_y_input, "Y точки")
+                width = self._read_number(
+                    self.rect_point_width_input, "Ширина"
+                )
+                height = self._read_number(
+                    self.rect_point_height_input, "Высота"
+                )
+                if width <= 0 or height <= 0:
+                    raise ValueError("Ширина и высота должны быть больше нуля.")
+                first = Point(x, y)
+                second = Point(x + width, y + height)
+
+            if first.x == second.x or first.y == second.y:
+                raise ValueError(
+                    "Противоположные точки должны задавать ненулевую ширину и высоту."
+                )
+
+            rectangle = Rectangle(
+                first_point=first,
+                second_point=second,
+                chamfer=chamfer,
+                corner_radius=corner_radius,
+                style_id=self.current_style_id
+            )
+            self.drawing_area.add_primitive(rectangle)
+            self.drawing_area.update()
+
+        except (ValueError, TypeError) as error:
+            QMessageBox.warning(
+                self,
+                "Ошибка ввода",
+                f"Проверьте введённые параметры прямоугольника.\\n{error}"
+            )
+
     def rotate_left(self):
         self.drawing_area.rotate_view(-15)
 

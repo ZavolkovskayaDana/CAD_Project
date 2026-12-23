@@ -5,7 +5,17 @@ from PySide6.QtWidgets import QWidget, QMenu
 from geometry.point import Point
 from geometry.segment import Segment
 import math
+from geometry.base_primitive import GeometryPrimitive
+from geometry.circle import Circle
+import math
 
+from PySide6.QtCore import QRectF
+from geometry.arc import Arc
+from geometry.rectangle import Rectangle
+from geometry.ellipse import Ellipse
+from geometry.spline import Spline
+from geometry.polygon import Polygon
+from geometry.object_snap import ObjectSnapManager
 
 class DrawingArea(QWidget):
     """Рабочая область для построения и удаления отрезков."""
@@ -84,22 +94,35 @@ class DrawingArea(QWidget):
         self.origin_y = None
 
         # Список созданных отрезков.
-        self.segments = []
+        #self.segments = []
+        # Общий список всех геометрических примитивов.
+        self.primitives = []
         
         # Список выделенных отрезков.
-        self.selected_segments = []
+        #self.selected_segments = []
+        # Список выделенных геометрических примитивов.
+        self.selected_primitives = []
 
         # Название активного инструмента.
         self.current_tool = None
         
         # Активный инструмент навигации.
         self.navigation_tool = None
+        # Текущий способ создания примитива.
+        self.current_creation_method = None
 
         # Первая точка при построении мышью.
         self.start_point = None
 
         # Текущая позиция курсора для предпросмотра.
         self.mouse_position = None
+        # Точки, временно сохраняемые при построении примитивов.
+        self.creation_points = []
+        # Менеджер объектных привязок.
+        self.snap_manager = ObjectSnapManager()
+
+        # Текущая найденная точка привязки.
+        self.current_snap = None
 
         # Состояние перемещения рабочей области.
         self.is_panning = False
@@ -114,6 +137,16 @@ class DrawingArea(QWidget):
         # Получаем события движения мыши, даже без нажатия кнопки.
         self.setMouseTracking(True)
         
+    @property
+    def segments(self):
+        """Возвращает только отрезки из общего списка примитивов."""
+
+        return [
+            primitive
+            for primitive in self.primitives
+            if isinstance(primitive, Segment)
+        ]
+            
     def set_current_line_style(self, style_id):
         """Устанавливает стиль для создаваемых отрезков."""
 
@@ -134,6 +167,8 @@ class DrawingArea(QWidget):
         # При переключении инструмента отменяем незавершённый отрезок.
         self.start_point = None
         self.mouse_position = None
+        self.current_snap = None
+        self.snap_manager.clear()
         
         if self.navigation_tool == "hand":
             self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -144,6 +179,67 @@ class DrawingArea(QWidget):
 
         self.update()
         
+    def create_circle_from_three_points(self, first, second, third):
+        """Создаёт окружность, проходящую через три точки."""
+
+        x1, y1 = first.x, first.y
+        x2, y2 = second.x, second.y
+        x3, y3 = third.x, third.y
+
+        # Определитель. Если он равен нулю,
+        # точки лежат на одной прямой.
+        determinant = 2 * (
+            x1 * (y2 - y3)
+            + x2 * (y3 - y1)
+            + x3 * (y1 - y2)
+        )
+
+        if abs(determinant) < 1e-9:
+            return None
+
+        center_x = (
+            (x1 ** 2 + y1 ** 2) * (y2 - y3)
+            + (x2 ** 2 + y2 ** 2) * (y3 - y1)
+            + (x3 ** 2 + y3 ** 2) * (y1 - y2)
+        ) / determinant
+
+        center_y = (
+            (x1 ** 2 + y1 ** 2) * (x3 - x2)
+            + (x2 ** 2 + y2 ** 2) * (x1 - x3)
+            + (x3 ** 2 + y3 ** 2) * (x2 - x1)
+        ) / determinant
+
+        center = Point(center_x, center_y)
+
+        radius = math.hypot(
+            x1 - center_x,
+            y1 - center_y
+        )
+
+        return Circle(
+            center,
+            radius,
+            style_id=self.current_style_id
+        )
+     
+    def set_creation_method(self, method_name):
+        """Устанавливает способ создания примитива."""
+
+        self.current_creation_method = method_name
+
+        # Сбрасываем незавершённое построение,
+        # чтобы новый способ начинался с чистого состояния.
+        self.start_point = None
+        self.creation_points.clear()
+        self.mouse_position = None
+        self.current_snap = None
+
+        self.update()
+        print(
+            "Способ построения в DrawingArea:",
+            self.current_creation_method
+        )
+            
     def set_navigation_tool(self, tool_name):
         """Устанавливает инструмент навигации."""
 
@@ -152,6 +248,8 @@ class DrawingArea(QWidget):
         # Отменяем незавершённое построение отрезка.
         self.start_point = None
         self.mouse_position = None
+        self.current_snap = None
+        self.snap_manager.clear()
 
         if tool_name == "hand":
             self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -173,16 +271,27 @@ class DrawingArea(QWidget):
     #     self.segments.append(segment)
     #     self.update()
     
+    def add_primitive(self, primitive):
+        """Добавляет геометрический примитив в общую рабочую область."""
+
+        if not isinstance(primitive, GeometryPrimitive):
+            raise TypeError("Ожидался объект GeometryPrimitive")
+
+        self.primitives.append(primitive)
+
+        print("Вызван add_primitive()")
+        print("Список примитивов:", self.primitives)
+
+        self.update()
+
+
     def add_segment(self, segment):
+        """Добавляет отрезок с сохранением."""
+
         if not isinstance(segment, Segment):
             raise TypeError("Ожидался объект Segment")
 
-        self.segments.append(segment)
-
-        print("Вызван add_segment()")
-        print("Список отрезков:", self.segments)
-
-        self.update()
+        self.add_primitive(segment)
 
 
     def paintEvent(self, event):
@@ -235,8 +344,11 @@ class DrawingArea(QWidget):
                 self.origin_y
             )
 
-            self.draw_segments(painter)
+            #self.draw_segments(painter)
+            #self.draw_circles(painter)
+            self.draw_primitives(painter)
             self.draw_preview(painter)
+            self.draw_snap_marker(painter)
 
             # Возвращаем исходное состояние Painter.
             painter.restore()
@@ -411,6 +523,81 @@ class DrawingArea(QWidget):
         return x, y
 
 
+    def world_to_rotated_screen(self, point):
+        """Преобразует мировые координаты в экранные с учётом поворота."""
+
+        # Сначала преобразуем точку без учёта поворота.
+        x, y = self.world_to_screen(point)
+
+        # Затем поворачиваем её так же, как рабочую область.
+        return self.rotate_screen_point(
+            x,
+            y,
+            self.view_rotation
+        )
+        
+        
+    
+    def update_object_snap(self, mouse_x, mouse_y):
+        """Обновляет ближайшую объектную привязку."""
+
+        # Сначала ищем обычные привязки и пересечения.
+        nearest_snap = self.snap_manager.find_snap(
+            self.primitives,
+            mouse_x,
+            mouse_y,
+            self.world_to_rotated_screen
+        )
+
+        # Дополнительные привязки доступны только
+        # после задания первой точки отрезка.
+        if (
+            self.current_tool == "segment"
+            and self.start_point is not None
+        ):
+            # Ищем перпендикулярную привязку.
+            perpendicular_snap = (
+                self.snap_manager.find_perpendicular_snap(
+                    self.start_point,
+                    self.primitives,
+                    mouse_x,
+                    mouse_y,
+                    self.world_to_rotated_screen
+                )
+            )
+
+            if (
+                perpendicular_snap is not None
+                and (
+                    nearest_snap is None
+                    or perpendicular_snap["distance"]
+                    < nearest_snap["distance"]
+                )
+            ):
+                nearest_snap = perpendicular_snap
+
+            # Ищем касательную привязку.
+            tangent_snap = self.snap_manager.find_tangent_snap(
+                self.start_point,
+                self.primitives,
+                mouse_x,
+                mouse_y,
+                self.world_to_rotated_screen
+            )
+
+            if (
+                tangent_snap is not None
+                and (
+                    nearest_snap is None
+                    or tangent_snap["distance"]
+                    < nearest_snap["distance"]
+                )
+            ):
+                nearest_snap = tangent_snap
+
+        self.current_snap = nearest_snap
+        return self.current_snap
+
     def screen_to_world(self, x, y):
         """Преобразует экранные координаты в мировые."""
 
@@ -433,15 +620,137 @@ class DrawingArea(QWidget):
 
     
    
-    def draw_segments(self, painter):
-        """Отображает все созданные отрезки с учётом их стилей."""
+    # def draw_segments(self, painter):
+    #     """Отображает все созданные отрезки с учётом их стилей."""
 
-        print("Вызван draw_segments(), количество:", len(self.segments))
+    #     print("Вызван draw_segments(), количество:", len(self.segments))
 
-        for segment in self.segments:
+    #     for segment in self.segments:
 
-            # Получаем стиль текущего отрезка по его идентификатору.
-            style = self.style_manager.get_style(segment.style_id)
+    #         # Получаем стиль текущего отрезка по его идентификатору.
+    #         style = self.style_manager.get_style(segment.style_id)
+
+    #         # Если стиль не найден, используем основной стандартный стиль.
+    #         if style is None:
+    #             style = self.style_manager.get_style("continuous_main")
+
+    #         if style is None:
+    #             continue
+
+    #         # Переводим обе точки в экранные координаты.
+    #         x1, y1 = self.world_to_screen(segment.start)
+    #         x2, y2 = self.world_to_screen(segment.end)
+
+    #         # Проверяем, выделен ли текущий отрезок.
+    #         is_selected = segment in self.selected_segments
+
+    #         # Если отрезок выделен, сначала рисуем синюю подсветку.
+    #         if is_selected:
+    #             selection_pen = QPen(QColor("#3984E8"))
+    #             selection_pen.setWidthF(5.0)
+    #             selection_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+
+    #             painter.setPen(selection_pen)
+    #             painter.drawLine(
+    #                 round(x1),
+    #                 round(y1),
+    #                 round(x2),
+    #                 round(y2)
+    #             )
+
+    #         # Создаём перо с параметрами настоящего стиля.
+    #         pen = self.create_style_pen(style, painter)
+    #         painter.setPen(pen)
+
+    #         # Волнистая линия.
+    #         if style.render_mode == "wavy":
+    #             self.draw_wavy_segment(
+    #                 painter,
+    #                 x1, y1,
+    #                 x2, y2
+    #             )
+
+    #         elif style.render_mode == "break":
+    #             self.draw_break_segment(
+    #                 painter,
+    #                 x1, y1,
+    #                 x2, y2
+    #             )
+
+    #         # Остальные типы линий.
+    #         else:
+    #             painter.drawLine(
+    #                 round(x1),
+    #                 round(y1),
+    #                 round(x2),
+    #                 round(y2)
+    #             )
+                
+    
+    
+    # def draw_circles(self, painter):
+    #     """Отображает все окружности с учётом их стилей."""
+
+    #     for circle in self.primitives:
+
+    #         if not isinstance(circle, Circle):
+    #             continue
+
+    #         # Получаем стиль окружности.
+    #         style = self.style_manager.get_style(circle.style_id)
+
+    #         # Если стиль не найден, используем основной стандартный стиль.
+    #         if style is None:
+    #             style = self.style_manager.get_style("continuous_main")
+
+    #         if style is None:
+    #             continue
+
+    #         # Переводим центр окружности в экранные координаты.
+    #         center_x, center_y = self.world_to_screen(circle.center)
+
+    #         # Учитываем масштаб рабочей области.
+    #         radius = circle.radius * self.scale
+
+    #         # Если окружность выделена, сначала рисуем подсветку.
+    #         is_selected = circle in self.selected_segments
+
+    #         if is_selected:
+    #             selection_pen = QPen(QColor("#3984E8"))
+    #             selection_pen.setWidthF(5.0)
+
+    #             painter.setPen(selection_pen)
+    #             painter.drawEllipse(
+    #                 round(center_x - radius),
+    #                 round(center_y - radius),
+    #                 round(radius * 2),
+    #                 round(radius * 2)
+    #             )
+
+    #         # Создаём перо с параметрами настоящего стиля.
+    #         pen = self.create_style_pen(style, painter)
+    #         painter.setPen(pen)
+
+    #         painter.drawEllipse(
+    #             round(center_x - radius),
+    #             round(center_y - radius),
+    #             round(radius * 2),
+    #             round(radius * 2)
+    #         )
+    
+    
+    def draw_primitives(self, painter):
+        """Отображает все геометрические примитивы с учётом их стилей."""
+
+        print(
+            "Вызван draw_primitives(), количество:",
+            len(self.primitives)
+        )
+
+        for primitive in self.primitives:
+
+            # Получаем стиль текущего примитива.
+            style = self.style_manager.get_style(primitive.style_id)
 
             # Если стиль не найден, используем основной стандартный стиль.
             if style is None:
@@ -450,56 +759,311 @@ class DrawingArea(QWidget):
             if style is None:
                 continue
 
-            # Переводим обе точки в экранные координаты.
-            x1, y1 = self.world_to_screen(segment.start)
-            x2, y2 = self.world_to_screen(segment.end)
+            # Проверяем, выделен ли текущий примитив.
+            is_selected = primitive in self.selected_primitives
 
-            # Проверяем, выделен ли текущий отрезок.
-            is_selected = segment in self.selected_segments
-
-            # Если отрезок выделен, сначала рисуем синюю подсветку.
+            # Если объект выделен, сначала рисуем синюю подсветку.
             if is_selected:
                 selection_pen = QPen(QColor("#3984E8"))
                 selection_pen.setWidthF(5.0)
                 selection_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
 
                 painter.setPen(selection_pen)
-                painter.drawLine(
-                    round(x1),
-                    round(y1),
-                    round(x2),
-                    round(y2)
+
+                self.draw_primitive_geometry(
+                    painter,
+                    primitive
                 )
 
             # Создаём перо с параметрами настоящего стиля.
             pen = self.create_style_pen(style, painter)
             painter.setPen(pen)
 
-            # Волнистая линия.
-            if style.render_mode == "wavy":
-                self.draw_wavy_segment(
-                    painter,
-                    x1, y1,
-                    x2, y2
-                )
+            # Специальные режимы отображения отрезков.
+            if isinstance(primitive, Segment):
 
-            elif style.render_mode == "break":
-                self.draw_break_segment(
-                    painter,
-                    x1, y1,
-                    x2, y2
-                )
+                x1, y1 = self.world_to_screen(primitive.start)
+                x2, y2 = self.world_to_screen(primitive.end)
 
-            # Остальные типы линий.
+                # Волнистая линия.
+                if style.render_mode == "wavy":
+                    self.draw_wavy_segment(
+                        painter,
+                        x1, y1,
+                        x2, y2
+                    )
+
+                elif style.render_mode == "break":
+                    self.draw_break_segment(
+                        painter,
+                        x1, y1,
+                        x2, y2
+                    )
+
+                else:
+                    self.draw_primitive_geometry(
+                        painter,
+                        primitive
+                    )
+
             else:
-                painter.drawLine(
-                    round(x1),
-                    round(y1),
-                    round(x2),
-                    round(y2)
+                self.draw_primitive_geometry(
+                    painter,
+                    primitive
                 )
 
-        
+
+    def draw_primitive_geometry(self, painter, primitive):
+        """Отображает геометрию конкретного примитива."""
+
+        if isinstance(primitive, Segment):
+
+            # Переводим обе точки в экранные координаты.
+            x1, y1 = self.world_to_screen(primitive.start)
+            x2, y2 = self.world_to_screen(primitive.end)
+
+            painter.drawLine(
+                round(x1),
+                round(y1),
+                round(x2),
+                round(y2)
+            )
+        #Отрисовка окружностей
+        elif isinstance(primitive, Circle):
+
+            # Переводим центр окружности в экранные координаты.
+            center_x, center_y = self.world_to_screen(
+                primitive.center
+            )
+
+            # Получаем текущий масштаб рабочей области.
+            scale = self.pixels_per_unit * self.zoom
+
+            # Переводим радиус из мировых координат в экранные.
+            screen_radius = primitive.radius * scale
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Рисуем только контур окружности.
+            painter.drawEllipse(
+                QPointF(center_x, center_y),
+                screen_radius,
+                screen_radius
+            )
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+            
+        #Отрисовка дуг
+        elif isinstance(primitive, Arc):
+
+            # Переводим центр дуги в экранные координаты.
+            center_x, center_y = self.world_to_screen(
+                primitive.center
+            )
+
+            # Получаем текущий масштаб рабочей области.
+            scale = self.pixels_per_unit * self.zoom
+
+            # Переводим радиус дуги в экранные координаты.
+            screen_radius = primitive.radius * scale
+
+            # Определяем прямоугольник, описывающий окружность дуги.
+            arc_rect = QRectF(
+                center_x - screen_radius,
+                center_y - screen_radius,
+                screen_radius * 2,
+                screen_radius * 2
+            )
+
+            # Переводим углы из радиан в градусы.
+            start_angle = math.degrees(primitive.start_angle)
+            sweep_angle = math.degrees(primitive.sweep_angle)
+
+            # Создаём путь для отрисовки дуги.
+            path = QPainterPath()
+
+            # Указываем начальную точку дуги.
+            path.arcMoveTo(
+                arc_rect,
+                start_angle
+            )
+
+            # Строим дугу с учётом направления.
+            path.arcTo(
+                arc_rect,
+                start_angle,
+                sweep_angle
+            )
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Отображаем дугу.
+            painter.drawPath(path)
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+        #Отрисовка прямоугольников
+        elif isinstance(primitive, Rectangle):
+
+            # Получаем точки контура прямоугольника.
+            outline_points = primitive.get_outline_points()
+
+            # Создаём путь для отрисовки контура.
+            path = QPainterPath()
+
+            # Переводим первую точку в экранные координаты.
+            first_x, first_y = self.world_to_screen(
+                outline_points[0]
+            )
+
+            # Начинаем построение контура.
+            path.moveTo(first_x, first_y)
+
+            # Последовательно соединяем остальные точки.
+            for point in outline_points[1:]:
+
+                x, y = self.world_to_screen(point)
+
+                path.lineTo(x, y)
+
+            # Замыкаем контур.
+            path.closeSubpath()
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Рисуем прямоугольник.
+            painter.drawPath(path)
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+        #отрисовка эллипсов
+        elif isinstance(primitive, Ellipse):
+
+            # Переводим центр эллипса в экранные координаты.
+            center_x, center_y = self.world_to_screen(
+                primitive.center
+            )
+
+            # Получаем текущий масштаб рабочей области.
+            scale = self.pixels_per_unit * self.zoom
+
+            # Переводим полуоси эллипса в экранные координаты.
+            radius_x = primitive.radius_x * scale
+            radius_y = primitive.radius_y * scale
+
+            # Создаём прямоугольник, описывающий эллипс.
+            ellipse_rect = QRectF(
+                center_x - radius_x,
+                center_y - radius_y,
+                radius_x * 2,
+                radius_y * 2
+            )
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Рисуем эллипс.
+            painter.drawEllipse(ellipse_rect)
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+        #отрисовка многоугольников
+        elif isinstance(primitive, Polygon):
+
+            # Получаем вершины многоугольника.
+            vertices = primitive.vertices
+
+            if not vertices:
+                return
+
+            # Создаём путь для отрисовки.
+            path = QPainterPath()
+
+            # Переводим первую вершину в экранные координаты.
+            first_x, first_y = self.world_to_screen(vertices[0])
+
+            # Начинаем построение контура.
+            path.moveTo(first_x, first_y)
+
+            # Последовательно соединяем остальные вершины.
+            for point in vertices[1:]:
+
+                x, y = self.world_to_screen(point)
+
+                path.lineTo(x, y)
+
+            # Замыкаем контур.
+            path.closeSubpath()
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Рисуем многоугольник.
+            painter.drawPath(path)
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+            
+        elif isinstance(primitive, Spline):
+
+            # Получаем точки построенной кривой.
+            curve_points = primitive.get_curve_points()
+
+            if len(curve_points) < 2:
+                return
+
+            # Создаём путь для отрисовки.
+            path = QPainterPath()
+
+            # Переводим первую точку в экранные координаты.
+            first_x, first_y = self.world_to_screen(
+                curve_points[0]
+            )
+
+            # Начинаем построение кривой.
+            path.moveTo(first_x, first_y)
+
+            # Последовательно соединяем точки кривой.
+            for point in curve_points[1:]:
+
+                x, y = self.world_to_screen(point)
+
+                path.lineTo(x, y)
+
+            # Сохраняем состояние Painter.
+            painter.save()
+
+            # Отключаем заливку.
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            # Отображаем сплайн.
+            painter.drawPath(path)
+
+            # Восстанавливаем состояние Painter.
+            painter.restore()
+
+
+
+
     def draw_break_segment(self, painter, x1, y1, x2, y2):
         """Отображает сплошную тонкую линию с изломами."""
 
@@ -695,45 +1259,364 @@ class DrawingArea(QWidget):
 
         return pen
 
+    
+    def draw_snap_marker(self, painter):
+        """Отображает маркер найденной объектной привязки."""
 
-    def draw_preview(self, painter):
-        """Рисует предварительный отрезок до второго щелчка."""
-
-        if (
-            self.current_tool != "segment"
-            or self.start_point is None
-            or self.mouse_position is None
-        ):
+        if self.current_snap is None:
             return
 
-        # Начало предварительного отрезка.
-        x1, y1 = self.world_to_screen(self.start_point)
+        point = self.current_snap["point"]
+        snap_type = self.current_snap["type"]
 
-        # Конец следует за курсором мыши.
+        # Переводим точку в экранные координаты.
+        # Поворот уже применяется самим Painter в paintEvent().
+        x, y = self.world_to_screen(point)
+
+        painter.save()
+
+        pen = QPen(QColor("#F59E0B"), 2)
+        painter.setPen(pen)
+        painter.setBrush(QColor("#FFFFFF"))
+
+        # Конечная точка — квадрат.
+        if snap_type == "endpoint":
+            painter.drawRect(
+                round(x - 5),
+                round(y - 5),
+                10,
+                10
+            )
+
+        # Середина — треугольник.
+        elif snap_type == "midpoint":
+            path = QPainterPath()
+            path.moveTo(x, y - 6)
+            path.lineTo(x + 6, y + 5)
+            path.lineTo(x - 6, y + 5)
+            path.closeSubpath()
+
+            painter.drawPath(path)
+
+        # Центр — ромб.
+        elif snap_type == "center":
+            path = QPainterPath()
+            path.moveTo(x, y - 7)
+            path.lineTo(x + 7, y)
+            path.lineTo(x, y + 7)
+            path.lineTo(x - 7, y)
+            path.closeSubpath()
+
+            painter.drawPath(path)
+
+        # Квадрант — окружность.
+        elif snap_type == "quadrant":
+            painter.drawEllipse(
+                QPointF(x, y),
+                5,
+                5
+            )
+
+        # Контрольная точка сплайна — крестик.
+        elif snap_type == "control_point":
+            painter.drawLine(
+                round(x - 5), round(y),
+                round(x + 5), round(y)
+            )
+            painter.drawLine(
+                round(x), round(y - 5),
+                round(x), round(y + 5)
+            )
+        # Пересечение — крестик с диагональными линиями.
+        elif snap_type == "intersection":
+            painter.drawLine(
+                round(x - 6), round(y - 6),
+                round(x + 6), round(y + 6)
+            )
+            painter.drawLine(
+                round(x - 6), round(y + 6),
+                round(x + 6), round(y - 6)
+            )
+            
+        # Перпендикуляр — квадрат с точкой внутри.
+        elif snap_type == "perpendicular":
+            painter.drawRect(
+                round(x - 6),
+                round(y - 6),
+                12,
+                12
+            )
+            painter.drawPoint(
+                QPointF(x, y)
+            )
+            
         
-        # Отменяем поворот координат курсора.
-        x2, y2 = self.rotate_screen_point(
-            self.mouse_position.x(),
-            self.mouse_position.y(),
-            -self.view_rotation
-        )
+        # Касательная — крестик с боковыми штрихами.
+        elif snap_type == "tangent":
+            painter.drawLine(
+                round(x - 5), round(y - 5),
+                round(x + 5), round(y + 5)
+            )
+            painter.drawLine(
+                round(x - 5), round(y + 5),
+                round(x + 5), round(y - 5)
+            )
 
+            painter.drawLine(
+                round(x - 8), round(y),
+                round(x - 5), round(y)
+            )
+            painter.drawLine(
+                round(x + 5), round(y),
+                round(x + 8), round(y)
+            )
+
+
+        painter.restore()
+
+        
+    def draw_preview(self, painter):
+        """Рисует предварительное изображение создаваемого примитива."""
+
+        if self.mouse_position is None:
+            return
+
+        # Получаем текущую точку курсора с учётом привязки.
+        if self.current_snap is not None:
+            current_point = self.current_snap["point"]
+        else:
+            current_point = self.screen_to_world(
+                self.mouse_position.x(),
+                self.mouse_position.y()
+            )
+
+        # Пунктирное перо предварительной отрисовки.
         pen = QPen(
             QColor(self.preview_color),
             2,
             Qt.PenStyle.DashLine
         )
-
         painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
 
-        painter.drawLine(
-            round(x1),
-            round(y1),
-            round(x2),
-            round(y2)
-        )
+        # Преобразование мировой точки в экранную.
+        def to_screen(point):
+            x, y = self.world_to_screen(point)
+            return QPointF(x, y)
 
-    
+        # -----------------------------------------------
+        # Отрезок.
+        # -----------------------------------------------
+        if self.current_tool == "segment" and self.start_point is not None:
+            painter.drawLine(
+                to_screen(self.start_point),
+                to_screen(current_point)
+            )
+
+        # -----------------------------------------------
+        # Окружность.
+        # -----------------------------------------------
+        elif self.current_tool == "circle":
+
+            method = (
+                self.current_creation_method
+                or "center_radius"
+            )
+
+            preview_circle = None
+
+            # Центр и радиус.
+            if method == "center_radius" and self.start_point is not None:
+
+                radius = math.hypot(
+                    current_point.x - self.start_point.x,
+                    current_point.y - self.start_point.y
+                )
+
+                preview_circle = Circle(
+                    self.start_point,
+                    radius
+                )
+
+            # Центр и диаметр.
+            elif method == "center_diameter" and self.start_point is not None:
+
+                diameter = math.hypot(
+                    current_point.x - self.start_point.x,
+                    current_point.y - self.start_point.y
+                )
+
+                preview_circle = Circle(
+                    self.start_point,
+                    diameter / 2
+                )
+
+            # Две точки — концы диаметра.
+            elif method == "two_points":
+
+                if len(self.creation_points) == 1:
+                    first = self.creation_points[0]
+
+                    center = Point(
+                        (first.x + current_point.x) / 2,
+                        (first.y + current_point.y) / 2
+                    )
+
+                    radius = math.hypot(
+                        current_point.x - first.x,
+                        current_point.y - first.y
+                    ) / 2
+
+                    preview_circle = Circle(center, radius)
+
+            # Три точки на окружности.
+            elif method == "three_points":
+
+                if len(self.creation_points) == 2:
+                    preview_circle = self.create_circle_from_three_points(
+                        self.creation_points[0],
+                        self.creation_points[1],
+                        current_point
+                    )
+
+            if preview_circle is not None:
+                center_screen = to_screen(preview_circle.center)
+
+                radius_screen = (
+                    preview_circle.radius
+                    * self.pixels_per_unit
+                    * self.zoom
+                )
+
+                painter.drawEllipse(
+                    center_screen,
+                    radius_screen,
+                    radius_screen
+                )
+
+        # -----------------------------------------------
+        # Прямоугольник.
+        # -----------------------------------------------
+        elif self.current_tool == "rectangle" and self.start_point is not None:
+            first = to_screen(self.start_point)
+            second = to_screen(current_point)
+
+            painter.drawRect(
+                QRectF(first, second).normalized()
+            )
+
+        # -----------------------------------------------
+        # Эллипс.
+        # -----------------------------------------------
+        elif self.current_tool == "ellipse":
+            if len(self.creation_points) == 1:
+                center = self.creation_points[0]
+
+                radius_x = abs(current_point.x - center.x)
+                radius_x_screen = (
+                    radius_x * self.pixels_per_unit * self.zoom
+                )
+
+                center_screen = to_screen(center)
+
+                painter.drawEllipse(
+                    center_screen,
+                    radius_x_screen,
+                    2
+                )
+
+            elif len(self.creation_points) == 2:
+                center = self.creation_points[0]
+                axis_x = self.creation_points[1]
+
+                radius_x = abs(axis_x.x - center.x)
+                radius_y = abs(current_point.y - center.y)
+
+                center_screen = to_screen(center)
+
+                painter.drawEllipse(
+                    center_screen,
+                    radius_x * self.pixels_per_unit * self.zoom,
+                    radius_y * self.pixels_per_unit * self.zoom
+                )
+
+        # -----------------------------------------------
+        # Дуга.
+        # -----------------------------------------------
+        elif self.current_tool == "arc":
+            if len(self.creation_points) == 1:
+                # Пока показываем отрезок от первой точки до курсора.
+                painter.drawLine(
+                    to_screen(self.creation_points[0]),
+                    to_screen(current_point)
+                )
+
+            elif len(self.creation_points) == 2:
+                # Показываем предварительную дугу через три точки.
+                try:
+                    preview_arc = Arc.from_three_points(
+                        self.creation_points[0],
+                        self.creation_points[1],
+                        current_point
+                    )
+
+                    if preview_arc is not None:
+                        points = preview_arc.get_intersection_segments()
+
+                        for start, end in points:
+                            painter.drawLine(
+                                to_screen(start),
+                                to_screen(end)
+                            )
+
+                except (ValueError, ZeroDivisionError):
+                    pass
+
+        # -----------------------------------------------
+        # Многоугольник.
+        # -----------------------------------------------
+        elif self.current_tool == "polygon" and self.start_point is not None:
+            radius = math.hypot(
+                current_point.x - self.start_point.x,
+                current_point.y - self.start_point.y
+            )
+
+            if radius > 0:
+                preview_polygon = Polygon(
+                    self.start_point,
+                    radius,
+                    sides=5
+                )
+
+                vertices = preview_polygon.vertices
+
+                for index in range(len(vertices)):
+                    start = vertices[index]
+                    end = vertices[(index + 1) % len(vertices)]
+
+                    painter.drawLine(
+                        to_screen(start),
+                        to_screen(end)
+                    )
+
+        # -----------------------------------------------
+        # Сплайн.
+        # -----------------------------------------------
+        elif self.current_tool == "spline" and self.creation_points:
+            preview_points = list(self.creation_points)
+            preview_points.append(current_point)
+
+            if len(preview_points) >= 2:
+                preview_spline = Spline(preview_points)
+
+                curve_points = preview_spline.get_curve_points()
+
+                for index in range(len(curve_points) - 1):
+                    painter.drawLine(
+                        to_screen(curve_points[index]),
+                        to_screen(curve_points[index + 1])
+                    )
+        
     def mousePressEvent(self, event):
         """Обрабатывает щелчки мыши."""
 
@@ -750,9 +1633,7 @@ class DrawingArea(QWidget):
             self.last_mouse_pos = event.position()
             self.pan_button = event.button()
 
-            self.setCursor(
-                Qt.CursorShape.ClosedHandCursor
-            )
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
             event.accept()
             return
@@ -762,21 +1643,29 @@ class DrawingArea(QWidget):
             super().mousePressEvent(event)
             return
 
-        # -----------------------------------------------
-        # Инструмент «Отрезок».
-        # -----------------------------------------------
-        if self.current_tool == "segment":
+        # Получаем точку с учётом объектной привязки.
+        self.update_object_snap(
+            event.position().x(),
+            event.position().y()
+        )
+
+        if self.current_snap is not None:
+            point = self.current_snap["point"]
+        else:
             point = self.screen_to_world(
                 event.position().x(),
                 event.position().y()
             )
 
+        # -----------------------------------------------
+        # Инструмент «Отрезок».
+        # -----------------------------------------------
+        if self.current_tool == "segment":
+
             if self.start_point is None:
-                # Первый щелчок задаёт начальную точку.
                 self.start_point = point
                 self.mouse_position = event.position()
             else:
-                # Второй щелчок задаёт конечную точку.
                 segment = Segment(
                     self.start_point,
                     point,
@@ -785,12 +1674,281 @@ class DrawingArea(QWidget):
 
                 self.add_segment(segment)
 
-                # Сбрасываем состояние построения.
                 self.start_point = None
                 self.mouse_position = None
 
-                # Сообщаем главному окну о новом отрезке.
                 self.segment_created.emit(segment)
+
+            self.update()
+            event.accept()
+            return
+
+                # -----------------------------------------------
+        # Инструмент «Окружность».
+        # -----------------------------------------------
+        if self.current_tool == "circle":
+
+            method = (
+                self.current_creation_method
+                or "center_radius"
+            )
+
+            # -------------------------------------------
+            # Центр и радиус.
+            # Центр + точка на окружности.
+            # -------------------------------------------
+            if method == "center_radius":
+
+                if self.start_point is None:
+                    self.start_point = point
+                    self.mouse_position = event.position()
+
+                else:
+                    radius = math.hypot(
+                        point.x - self.start_point.x,
+                        point.y - self.start_point.y
+                    )
+
+                    if radius > 0:
+                        circle = Circle(
+                            self.start_point,
+                            radius,
+                            style_id=self.current_style_id
+                        )
+                        self.add_primitive(circle)
+
+                    self.start_point = None
+                    self.mouse_position = None
+
+            # -------------------------------------------
+            # Центр и диаметр.
+            # -------------------------------------------
+            elif method == "center_diameter":
+
+                if self.start_point is None:
+                    self.start_point = point
+                    self.mouse_position = event.position()
+
+                else:
+                    diameter = math.hypot(
+                        point.x - self.start_point.x,
+                        point.y - self.start_point.y
+                    )
+
+                    radius = diameter / 2
+
+                    if radius > 0:
+                        circle = Circle(
+                            self.start_point,
+                            radius,
+                            style_id=self.current_style_id
+                        )
+                        self.add_primitive(circle)
+
+                    self.start_point = None
+                    self.mouse_position = None
+
+            # -------------------------------------------
+            # Две точки — концы диаметра.
+            # -------------------------------------------
+            elif method == "two_points":
+
+                self.creation_points.append(point)
+                self.mouse_position = event.position()
+
+                if len(self.creation_points) == 2:
+                    first = self.creation_points[0]
+                    second = self.creation_points[1]
+
+                    center = Point(
+                        (first.x + second.x) / 2,
+                        (first.y + second.y) / 2
+                    )
+
+                    radius = math.hypot(
+                        second.x - first.x,
+                        second.y - first.y
+                    ) / 2
+
+                    if radius > 0:
+                        circle = Circle(
+                            center,
+                            radius,
+                            style_id=self.current_style_id
+                        )
+                        self.add_primitive(circle)
+
+                    self.creation_points.clear()
+                    self.mouse_position = None
+
+            # -------------------------------------------
+            # Три точки на окружности.
+            # -------------------------------------------
+            elif method == "three_points":
+
+                self.creation_points.append(point)
+                self.mouse_position = event.position()
+
+                if len(self.creation_points) == 3:
+                    circle = self.create_circle_from_three_points(
+                        self.creation_points[0],
+                        self.creation_points[1],
+                        self.creation_points[2]
+                    )
+
+                    if circle is not None:
+                        self.add_primitive(circle)
+
+                    self.creation_points.clear()
+                    self.mouse_position = None
+
+            self.current_snap = None
+            self.update()
+            event.accept()
+            return
+        # -----------------------------------------------
+        # Инструмент «Прямоугольник».
+        # Две противоположные вершины.
+        # -----------------------------------------------
+        if self.current_tool == "rectangle":
+
+            if self.start_point is None:
+                self.start_point = point
+                self.mouse_position = event.position()
+            else:
+                rectangle = Rectangle(
+                    self.start_point,
+                    point,
+                    style_id=self.current_style_id
+                )
+
+                self.add_primitive(rectangle)
+
+                self.start_point = None
+                self.mouse_position = None
+                self.current_snap = None
+
+            self.update()
+            event.accept()
+            return
+
+        # -----------------------------------------------
+        # Инструмент «Эллипс».
+        # Центр, радиус X, радиус Y.
+        # -----------------------------------------------
+        if self.current_tool == "ellipse":
+
+            if len(self.creation_points) == 0:
+                # Первый щелчок задаёт центр.
+                self.creation_points.append(point)
+
+            elif len(self.creation_points) == 1:
+                # Второй щелчок задаёт горизонтальную полуось.
+                center = self.creation_points[0]
+
+                axis_x_point = Point(
+                    point.x,
+                    center.y
+                )
+
+                self.creation_points.append(axis_x_point)
+
+            elif len(self.creation_points) == 2:
+                # Третий щелчок задаёт вертикальную полуось.
+                center = self.creation_points[0]
+
+                axis_y_point = Point(
+                    center.x,
+                    point.y
+                )
+
+                ellipse = Ellipse(
+                    center,
+                    self.creation_points[1],
+                    axis_y_point,
+                    style_id=self.current_style_id
+                )
+
+                self.add_primitive(ellipse)
+
+                self.creation_points.clear()
+                self.mouse_position = None
+                self.current_snap = None
+
+            self.update()
+            event.accept()
+            return
+        # -----------------------------------------------
+        # Инструмент «Дуга».
+        # Три точки: начало, промежуточная, конец.
+        # -----------------------------------------------
+        if self.current_tool == "arc":
+
+            self.creation_points.append(point)
+            self.mouse_position = event.position()
+
+            if len(self.creation_points) == 3:
+                arc = Arc.from_three_points(
+                    self.creation_points[0],
+                    self.creation_points[1],
+                    self.creation_points[2],
+                    style_id=self.current_style_id
+                )
+
+                if arc is not None:
+                    self.add_primitive(arc)
+
+                self.creation_points.clear()
+                self.mouse_position = None
+                self.current_snap = None
+
+            self.update()
+            event.accept()
+            return
+
+        # -----------------------------------------------
+        # Инструмент «Многоугольник».
+        # Центр и точка, задающая радиус.
+        # Пока используется пятиугольник.
+        # -----------------------------------------------
+        if self.current_tool == "polygon":
+
+            if self.start_point is None:
+                self.start_point = point
+                self.mouse_position = event.position()
+            else:
+                radius = math.hypot(
+                    point.x - self.start_point.x,
+                    point.y - self.start_point.y
+                )
+
+                if radius > 0:
+                    polygon = Polygon(
+                        self.start_point,
+                        radius,
+                        sides=5,
+                        style_id=self.current_style_id
+                    )
+
+                    self.add_primitive(polygon)
+
+                self.start_point = None
+                self.mouse_position = None
+                self.current_snap = None
+
+            self.update()
+            event.accept()
+            return
+
+        # -----------------------------------------------
+        # Инструмент «Сплайн».
+        # Точки добавляются последовательными щелчками.
+        # Завершение — двойным щелчком.
+        # -----------------------------------------------
+        if self.current_tool == "spline":
+
+            self.creation_points.append(point)
+            self.mouse_position = event.position()
 
             self.update()
             event.accept()
@@ -800,7 +1958,8 @@ class DrawingArea(QWidget):
         # Инструмент «Удалить».
         # -----------------------------------------------
         if self.current_tool == "delete":
-            deleted = self.delete_segment_at(
+
+            deleted = self.delete_primitive_at(
                 event.position().x(),
                 event.position().y()
             )
@@ -812,21 +1971,59 @@ class DrawingArea(QWidget):
             return
 
         # -----------------------------------------------
-        # Выделение отрезков.
-        # Работает автоматически при щелчке мышью.
+        # Выделение примитивов.
         # -----------------------------------------------
-        add_to_selection = bool(
-            event.modifiers()
-            & Qt.KeyboardModifier.ShiftModifier
-        )
+        # add_to_selection = bool(
+        #     event.modifiers()
+        #     & Qt.KeyboardModifier.ShiftModifier
+        # )
 
-        self.select_segment_at(
-            event.position().x(),
-            event.position().y(),
-            add_to_selection
-        )
+        # self.select_primitive_at(
+        #     event.position().x(),
+        #     event.position().y(),
+        #     add_to_selection
+        # )
+
+        # event.accept()
+
+        if self.current_tool is None:
+            add_to_selection = bool(
+                event.modifiers()
+                & Qt.KeyboardModifier.ShiftModifier
+            )
+
+            self.select_primitive_at(
+                event.position().x(),
+                event.position().y(),
+                add_to_selection
+            )
 
         event.accept()
+        
+    def mouseDoubleClickEvent(self, event):
+        """Завершает построение сплайна двойным щелчком."""
+
+        if (
+            self.current_tool == "spline"
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            if len(self.creation_points) >= 2:
+                spline = Spline(
+                    self.creation_points,
+                    style_id=self.current_style_id
+                )
+
+                self.add_primitive(spline)
+
+            self.creation_points.clear()
+            self.mouse_position = None
+            self.current_snap = None
+
+            self.update()
+            event.accept()
+            return
+
+        super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):
         """Обрабатывает движение мыши и перемещение рабочей области."""
@@ -836,10 +2033,8 @@ class DrawingArea(QWidget):
             self.is_panning
             and self.last_mouse_pos is not None
         ):
-            # Вычисляем смещение курсора с предыдущего события.
             delta = event.position() - self.last_mouse_pos
 
-            # Переводим смещение в систему координат до поворота.
             angle_rad = math.radians(-self.view_rotation)
 
             delta_x = (
@@ -852,11 +2047,9 @@ class DrawingArea(QWidget):
                 + delta.y() * math.cos(angle_rad)
             )
 
-            # Перемещаем начало координат.
             self.origin_x += delta_x
             self.origin_y += delta_y
-            
-            # Передаём мировые координаты курсора.
+
             world_point = self.screen_to_world(
                 event.position().x(),
                 event.position().y()
@@ -867,22 +2060,50 @@ class DrawingArea(QWidget):
                 world_point.y
             )
 
-                        # Запоминаем новую позицию курсора.
             self.last_mouse_pos = event.position()
+
+            self.current_snap = None
+            self.snap_manager.clear()
 
             self.update()
             event.accept()
             return
 
-        # Обновляем предварительный отрезок вслед за курсором.
+        # Инструменты, которым нужны объектные привязки.
+        drawing_tools = (
+            "segment",
+            "circle",
+            "arc",
+            "rectangle",
+            "ellipse",
+            "polygon",
+            "spline"
+        )
+
         if (
-            self.current_tool == "segment"
-            and self.start_point is not None
+            self.current_tool in drawing_tools
+            and self.navigation_tool != "hand"
+        ):
+            self.update_object_snap(
+                event.position().x(),
+                event.position().y()
+            )
+        else:
+            self.current_snap = None
+            self.snap_manager.clear()
+
+        # Обновляем положение курсора для предварительного построения.
+        if (
+            self.current_tool in drawing_tools
+            and (
+                self.start_point is not None
+                or self.creation_points
+            )
         ):
             self.mouse_position = event.position()
-            self.update()
-            
-        # Передаём мировые координаты курсора.
+
+        self.update()
+
         world_point = self.screen_to_world(
             event.position().x(),
             event.position().y()
@@ -894,7 +2115,7 @@ class DrawingArea(QWidget):
         )
 
         super().mouseMoveEvent(event)
-
+    
     def mouseReleaseEvent(self, event):
         """Завершает перемещение рабочей области."""
 
@@ -923,8 +2144,8 @@ class DrawingArea(QWidget):
         super().mouseReleaseEvent(event)
 
 
-    def delete_segment_at(self, mouse_x, mouse_y):
-        """Удаляет ближайший к курсору отрезок."""
+    def delete_primitive_at(self, mouse_x, mouse_y):
+        """Удаляет ближайший к курсору геометрический примитив."""
 
         # Переводим координаты курсора обратно в систему
         # координат до поворота вида.
@@ -934,51 +2155,35 @@ class DrawingArea(QWidget):
             -self.view_rotation
         )
 
-        # Допустимое расстояние от курсора до отрезка.
-        tolerance = 8
+        # Переводим координаты курсора в мировые координаты.
+        point = self.screen_to_world(mouse_x, mouse_y)
 
-        nearest_segment = None
-        nearest_distance = float("inf")
+        # Допустимое расстояние от курсора до контура.
+        tolerance = 8 / (self.pixels_per_unit * self.zoom)
 
-        # Ищем ближайший отрезок.
-        for segment in self.segments:
-            x1, y1 = self.world_to_screen(segment.start)
-            x2, y2 = self.world_to_screen(segment.end)
+        # Ищем примитив, начиная с последнего нарисованного.
+        for primitive in reversed(self.primitives):
 
-            distance = self.point_to_segment_distance(
-                mouse_x,
-                mouse_y,
-                x1,
-                y1,
-                x2,
-                y2
-            )
+            if primitive.contains(point, tolerance):
 
-            if distance < nearest_distance:
-                nearest_distance = distance
-                nearest_segment = segment
+                # Удаляем найденный примитив.
+                self.primitives.remove(primitive)
 
-        # Удаляем объект, только если курсор достаточно близко.
-        if (
-            nearest_segment is not None
-            and nearest_distance <= tolerance
-        ):
-            self.segments.remove(nearest_segment)
-            # Если удалённый отрезок был выделен,
-            # убираем его из списка выделенных.
-            if nearest_segment in self.selected_segments:
-                self.selected_segments.remove(nearest_segment)
+                # Убираем его из списка выделенных объектов.
+                if primitive in self.selected_primitives:
+                    self.selected_primitives.remove(primitive)
 
-                self.selection_changed.emit(
-                    list(self.selected_segments)
-                )
-            self.update()
-            return True
+                    self.selection_changed.emit(
+                        list(self.selected_primitives)
+                    )
+
+                self.update()
+                return True
 
         return False
-
-    def select_segment_at(self, mouse_x, mouse_y, add_to_selection=False):
-        """Выделяет отрезок, на который нажал пользователь."""
+        
+    def select_primitive_at(self, mouse_x, mouse_y, add_to_selection=False):
+        """Выделяет геометрический примитив, на который нажал пользователь."""
 
         # Переводим координаты курсора обратно в систему
         # координат до поворота вида.
@@ -988,52 +2193,47 @@ class DrawingArea(QWidget):
             -self.view_rotation
         )
 
-        # Допустимое расстояние от курсора до отрезка.
-        tolerance = 8
+        # Переводим координаты курсора в мировые координаты.
+        point = self.screen_to_world(mouse_x, mouse_y)
 
-        nearest_segment = None
-        nearest_distance = float("inf")
+        # Допустимое расстояние от курсора до контура в мировых единицах.
+        tolerance = 8 / (self.pixels_per_unit * self.zoom)
 
-        # Ищем ближайший отрезок.
-        for segment in self.segments:
-            x1, y1 = self.world_to_screen(segment.start)
-            x2, y2 = self.world_to_screen(segment.end)
+        nearest_primitive = None
 
-            distance = self.point_to_segment_distance(
-                mouse_x,
-                mouse_y,
-                x1,
-                y1,
-                x2,
-                y2
-            )
+        # Ищем примитив, на который попал курсор.
+        # Проверяем в обратном порядке, чтобы сначала выбирать
+        # объекты, нарисованные поверх остальных.
+        for primitive in reversed(self.primitives):
 
-            if distance < nearest_distance:
-                nearest_distance = distance
-                nearest_segment = segment
+            if primitive.contains(point, tolerance):
+                nearest_primitive = primitive
+                break
 
-        # Если курсор не попал ни в один отрезок.
-        if nearest_segment is None or nearest_distance > tolerance:
-            if not add_to_selection and self.selected_segments:
-                self.selected_segments.clear()
+        # Если курсор не попал ни в один примитив.
+        if nearest_primitive is None:
+
+            if not add_to_selection and self.selected_primitives:
+                self.selected_primitives.clear()
                 self.selection_changed.emit([])
 
             self.update()
             return
 
-        # Shift + щелчок: добавляем или убираем отрезок.
+        # Shift + щелчок: добавляем или убираем примитив.
         if add_to_selection:
-            if nearest_segment in self.selected_segments:
-                self.selected_segments.remove(nearest_segment)
-            else:
-                self.selected_segments.append(nearest_segment)
 
-        # Обычный щелчок: оставляем выделенным только один отрезок.
+            if nearest_primitive in self.selected_primitives:
+                self.selected_primitives.remove(nearest_primitive)
+            else:
+                self.selected_primitives.append(nearest_primitive)
+
+        # Обычный щелчок: оставляем выделенным только один примитив.
         else:
-            self.selected_segments = [nearest_segment]
+            self.selected_primitives = [nearest_primitive]
 
         self.selection_changed.emit(
-            list(self.selected_segments)
+            list(self.selected_primitives)
         )
 
         self.update()
@@ -1203,19 +2403,97 @@ class DrawingArea(QWidget):
 
     #     super().keyReleaseEvent(event)
     def fit_all(self):
-        """Подбирает масштаб и положение для отображения всех отрезков."""
+        """Подбирает масштаб и положение для отображения всех примитивов."""
 
-        # Если отрезков нет, ничего не делаем.
-        if not self.segments:
+        # Если примитивов нет, ничего не делаем.
+        if not self.primitives:
             return
 
-        # Собираем все точки отрезков.
+        # Общий список точек для определения границ чертежа.
         points = []
 
-        for segment in self.segments:
-            points.append(segment.start)
-            points.append(segment.end)
+        # Собираем точки каждого геометрического примитива.
+        for primitive in self.primitives:
 
+            # Отрезок.
+            if isinstance(primitive, Segment):
+                points.extend([
+                    primitive.start,
+                    primitive.end
+                ])
+
+            # Окружность.
+            elif isinstance(primitive, Circle):
+                points.extend(primitive.get_snap_points())
+
+            # Дуга.
+            elif isinstance(primitive, Arc):
+
+                # Получаем точки вдоль дуги.
+                # Это позволяет учитывать её реальные границы.
+                segments_count = 100
+
+                for i in range(segments_count + 1):
+
+                    angle = (
+                        primitive.start_angle
+                        + primitive.sweep_angle * i / segments_count
+                    )
+
+                    points.append(
+                        Point(
+                            primitive.center.x
+                            + primitive.radius * math.cos(angle),
+                            primitive.center.y
+                            + primitive.radius * math.sin(angle)
+                        )
+                    )
+
+            # Прямоугольник.
+            elif isinstance(primitive, Rectangle):
+                points.extend(primitive.get_outline_points())
+
+            # Эллипс.
+            elif isinstance(primitive, Ellipse):
+                points.extend(primitive.get_snap_points())
+
+            # Многоугольник.
+            elif isinstance(primitive, Polygon):
+                points.extend(primitive.vertices)
+
+            # Сплайн.
+            elif isinstance(primitive, Spline):
+                points.extend(primitive.get_curve_points())
+
+        # Если точки не удалось получить, завершаем выполнение.
+        if not points:
+            return
+        
+        # for point in points:
+        #     if not isinstance(point, Point):
+        #         print("Необычный формат точки:", repr(point))
+        # Приводим все координаты к объектам Point.
+        # Приводим все элементы к объектам Point.
+        normalized_points = []
+
+        for point in points:
+
+            if isinstance(point, Point):
+                normalized_points.append(point)
+
+            elif (
+                isinstance(point, tuple)
+                and len(point) == 2
+                and isinstance(point[1], Point)
+            ):
+                # Формат привязки: (название привязки, Point).
+                normalized_points.append(point[1])
+
+            elif isinstance(point, (tuple, list)) and len(point) == 2:
+                # Формат координат: (x, y).
+                normalized_points.append(Point(point[0], point[1]))
+
+        points = normalized_points
         # Находим границы чертежа.
         min_x = min(point.x for point in points)
         max_x = max(point.x for point in points)
@@ -1267,12 +2545,16 @@ class DrawingArea(QWidget):
 
         if drawing_width > 0:
             zoom_values.append(
-                available_width / (drawing_width * self.pixels_per_unit)
+                available_width / (
+                    drawing_width * self.pixels_per_unit
+                )
             )
 
         if drawing_height > 0:
             zoom_values.append(
-                available_height / (drawing_height * self.pixels_per_unit)
+                available_height / (
+                    drawing_height * self.pixels_per_unit
+                )
             )
 
         # Если все точки совпадают, сохраняем текущий масштаб.
@@ -1296,7 +2578,7 @@ class DrawingArea(QWidget):
         )
 
         # Обновляем отображение.
-        self.update()
+        self.update()  
         
     def contextMenuEvent(self, event):
         """Создаёт контекстное меню навигации."""
